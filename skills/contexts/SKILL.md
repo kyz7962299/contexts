@@ -1,0 +1,87 @@
+---
+name: contexts
+description: >-
+  Read, search, feed, and collect personal cross-session context via the `ctxs` CLI. Use
+  proactively whenever the user works on a real project, ongoing task, review/OKR/PRD/paper/diagnosis,
+  or asks for advice or decisions where prior project history, local materials, constraints, or
+  cross-project facts could change the answer — even if the user never says "context", "上下文",
+  "以前", or "记忆" (and also on explicit cues: 全局记忆, 项目记忆, 事项记忆, 跨 session, 之前的原话,
+  电波对齐, 归集, 整合, collect, 路标, MAP, MEMORY, superseded, 往事项里加, 记进全局记忆, 看看这个项目背景).
+  If the request is self-contained and prior personal/project information cannot change the answer
+  (e.g., standalone calculation, generic syntax, small talk), skip retrieval.
+---
+
+# Contexts (`ctxs` CLI)
+
+You (the current Agent) own all reasoning and `Collect` decisions; **Contexts.app never calls an LLM on its own**. Use the `ctxs` CLI to read verbatim user context and write back verified `MAP` / `MEMORY` / `superseded` updates.
+
+Both `ctxs` (preferred, e.g. `~/.local/bin/ctxs` or `bin/ctxs`) and `bin/contexts` wrap `skills/contexts/scripts/contexts` and share the same JSON/text protocol. `ctxs search` defaults to compact 5-hit text output with follow-up commands. The installed CLI defaults to the app’s data directory (`~/.contexts-beta` for Beta). The source checkout defaults to `~/.contexts`.
+
+## 1. Core Laws (Respect Every Context)
+
+1. **Skip when truly self-contained**: If the request can be answered completely from the current input and prior history or project constraints cannot change the answer (e.g., standalone math, generic language syntax, small talk), skip `ctxs`. Otherwise check `ctxs` before answering or drafting.
+2. **Read verbatim words first**: Summaries lose tone and constraints. Read `ctxs show <scope>` for the `MAP` + `MEMORY` + `STREAM` index, then call `ctxs read <item_id>` to read the user's exact raw dialogue turns / lines / pages.
+3. **Never rewrite raw human text**: Raw files, sessions, and pastes are immutable. Structure lives strictly in `MAP`, `MEMORY`, and `superseded` flags.
+4. **Enforce crisp, non-overlapping layers in `collect` & `PROJECT_MAP.md`**:
+   - **`map_summary` Line 1**: Write **one crisp sentence** stating the active deliverable or core goal (what is being built/resolved now). Never cram file counts, decision lists, or next steps into Line 1.
+   - **`map_summary` Lines 2–3 (optional, `\n`-separated)**: Only if needed, add 1–2 short lines for hard constraints or the current blocker.
+   - **`add_memories` / `ctxs memory-add` (Key Decisions)**: Keep only **3–5 sharp decisions, redlines, or trade-offs** that would cause a fresh Agent to make a mistake if omitted. State the conclusion in the very first clause followed by why — **ban filler prefixes** like `"项目定位："`, `"研究判断："`, `"核心取舍："`, and do not paraphrase `map_summary`. Always pass `supersedes_ids` when a new goal/direction replaces an earlier one.
+   - **`PROJECT_MAP.md` layout**: Organize cleanly into `## 项目目标` (1-sentence lead + constraints), `## 关键判断与取舍`, `## 项目历程` (3–5 short dated milestones), and `## 下一步` (1–3 concrete actions using `- ` bullets, never `1.` numbering).
+5. **Every `quote` must be verbatim**: Both `map_anchors` and memory `source_anchor` quotes are strictly verified against the item's denoised text; fabricated quotes are rejected.
+6. **Respect `collect_policy` (`auto` vs `manual`)**:
+   - `auto`: When you notice `dirty_since_collect: true`, new decisions superseding old ones, or newly produced context worth preserving, proactively run `ctxs collect` / `ctxs memory-add` / `ctxs paste` without asking.
+   - `manual`: Read freely anytime, **do not mutate `MAP` or `MEMORY` unprompted** unless the user explicitly asks to collect/record/update context.
+
+## 2. Pre-Released CLI Usage (`--help`)
+
+Add `--json` for machine JSON output. The data directory is selected in this order
+
+1. `--home DIR`
+2. `CONTEXTS_HOME`
+3. The installed app or source checkout default
+
+```text
+READ & PROGRESSIVE DISCLOSURE
+  ctxs ls [--all] [--cwd DIR]
+  ctxs show [SCOPE] [--cwd DIR] [--superseded]
+  ctxs read <ITEM_ID> [--scope S] [--locator L] [--lines A:B] [--subpath P] [--raw]
+  ctxs search <QUERY> [--scope S] [--limit N]
+  ctxs sessions [--cwd DIR] [--provider P] [--query Q] [--limit N]
+
+FEED & MANAGE REFERENCES (READ-ONLY)
+  ctxs task-create <TITLE> [--workspace DIR] [--policy inherit|auto|manual]
+  ctxs task-update <SCOPE> [--title T] [--workspace DIR] [--policy inherit|auto|manual] [--archive|--unarchive]
+  ctxs add <SCOPE> <PATH...>
+  ctxs link-session <SCOPE> <ID_OR_PATH...>
+  ctxs paste <SCOPE> [--title T] [--text STR]          # reads stdin when --text omitted
+  ctxs transcribe <SCOPE> <ITEM_ID>
+  ctxs prune-missing <SCOPE>
+
+COLLECT & MEMORY MUTATIONS (VERBATIM QUOTES VERIFIED)
+  ctxs collect <SCOPE> [--payload JSON]               # reads JSON from stdin
+  ctxs map-set <SCOPE> --summary STR [--anchor JSON ...]
+  ctxs memory-add <SCOPE> <CONTENT> [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
+  ctxs memory-update <SCOPE> <MEM_ID> [--content STR] [--status active|superseded] [--pin|--unpin]
+  ctxs item-tag <SCOPE> <ITEM_ID> [--tag STR] [--status active|superseded]
+```
+
+`SCOPE` accepts `'global'`, `task_id` (`task_...`), task title, or is auto-resolved from `--cwd "$PWD"`.
+
+### `collect` Payload Example
+
+```bash
+ctxs collect <SCOPE> <<'JSON'
+{
+  "map_summary": "One crisp sentence describing the active goal or deliverable.\nOptional short constraint or current blocker.",
+  "map_anchors": [
+    {"label": "Final storage choice", "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring copied from ctxs read"}
+  ],
+  "add_memories": [
+    {"content": "Conclusion first — concise decision or redline and why.", "supersedes_ids": ["mem_old123"], "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring"}
+  ],
+  "item_annotations": [
+    {"item_id": "item_old456", "locator_tag": "Superseded week-1 draft", "superseded": true}
+  ]
+}
+JSON
+```

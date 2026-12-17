@@ -1,0 +1,698 @@
+#!/usr/bin/env python3
+"""contexts CLI — external Agent & terminal interface to Contexts (~/.contexts)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+
+
+def _resolve_repo_root() -> Path:
+    env_root = os.environ.get("CONTEXTS_APP_ROOT", "").strip()
+    if env_root:
+        cand = Path(env_root).expanduser().resolve()
+        if (cand / "contexts_core").is_dir():
+            return cand
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "contexts_core").is_dir():
+            return parent
+    raise RuntimeError("Could not locate contexts_core package. Set CONTEXTS_APP_ROOT.")
+
+
+ROOT = _resolve_repo_root()
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from contexts_core import collector
+from contexts_core import demo
+from contexts_core import denoiser
+from contexts_core import session_scanner
+from contexts_core import store
+
+HELP_TEXT = """usage: contexts [--home DIR] [--json] <command> [args]
+
+All-Context-in-One-Place CLI for reading verbatim context & updating MAP/MEMORY.
+Raw human text is never rewritten; every quote anchor is verified verbatim.
+
+Read & Progressive Disclosure:
+  ls [--all] [--cwd DIR]                   List Global Memory + active Tasks & collect_policy
+  show [SCOPE] [--cwd DIR] [--superseded]  Show MAP, MEMORY, and STREAM index for a scope
+  read <ITEM_ID> [--scope S] [--locator L] [--lines A:B] [--subpath P] [--raw]
+                                           Read denoised verbatim turns / lines / DOCX / PDF / TXT
+  search <QUERY> [--scope S] [--limit N]   Indexed sources + memories (ctxs text defaults to 5 hits)
+  sessions [--cwd DIR] [--provider P] [--query Q] [--limit N]
+                                           List local Codex/Antigravity/Pi/Claude sessions
+
+Feed & Organize References (Read-Only):
+  task-create <TITLE> [--workspace DIR] [--policy inherit|auto|manual]
+  task-update <SCOPE> [--title T] [--workspace DIR] [--policy inherit|auto|manual] [--archive|--unarchive]
+  add <SCOPE> <PATH...>                    Link files/folders/sessions read-only (no shadow copy)
+  link-session <SCOPE> <ID_OR_PATH...>     Link discovered local AI sessions into STREAM
+  paste <SCOPE> [--title T] [--text STR]   Add verbatim paste (reads stdin if --text omitted)
+  transcribe <SCOPE> <ITEM_ID>             Transcribe audio item via configured ASR -> .txt
+  prune-missing <SCOPE>                    Remove dead references whose files were deleted on disk
+
+Agent Collect & Memory Mutations (Quotes Verified Verbatim):
+  collect <SCOPE> [--payload JSON]         Apply MAP + add_memories + item_annotations (reads stdin)
+  map-set <SCOPE> --summary STR [--anchor JSON ...]
+  memory-add <SCOPE> <CONTENT> [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
+  memory-update <SCOPE> <MEM_ID> [--content STR] [--status active|superseded] [--pin|--unpin]
+  item-tag <SCOPE> <ITEM_ID> [--tag STR] [--status active|superseded]
+
+Collect JSON schema (stdin to `contexts collect <SCOPE>`):
+  {
+    "map_summary": "2-5 concise factual sentences",
+    "map_anchors": [{"label":"...", "item_id":"item_...", "locator":"Turn 3", "quote":"exact substring"}],
+    "add_memories": [{"content":"...", "supersedes_ids":["mem_..."], "item_id":"item_...", "locator":"L12", "quote":"exact substring"}],
+    "item_annotations": [{"item_id":"item_...", "locator_tag":"short role", "superseded":false}]
+  }
+
+SCOPE accepts: 'global', task_id ('task_...'), task title, or auto-detected via --cwd.
+"""
+
+
+def _out(data: object, *, as_json: bool) -> int:
+    if as_json:
+        sys.stdout.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    else:
+        sys.stdout.write(str(data).rstrip() + "\n")
+    return 0
+
+
+def _fmt_ls(snap: dict, *, show_all: bool, cwd: str) -> str:
+    lines = [
+        f"GLOBAL MEMORY (scope=global | policy={snap['settings']['default_collect_mode']} | "
+        f"memories={sum(1 for m in snap['global_memories'] if m.get('status', 'active') == 'active')} | "
+        f"stream={len(snap['global_stream'])})"
+    ]
+    matched_id = ""
+    if cwd:
+        try:
+            matched_id = collector.resolve_scope(snap, "", cwd=cwd)
+        except collector.CollectValidationError:
+            matched_id = ""
+    tasks = snap.get("tasks", [])
+    if not show_all:
+        tasks = [t for t in tasks if not t.get("archived")]
+    if not tasks:
+        lines.append("\nTASKS: (none)")
+        return "\n".join(lines)
+    lines.append("\nTASKS:")
+    for t in tasks:
+        mark = "* " if t["id"] == matched_id else "  "
+        dirty = " [dirty]" if t.get("dirty_since_collect") else ""
+        arch = " [archived]" if t.get("archived") else ""
+        ws = f" | ws={t['workspace_path']}" if t.get("workspace_path") else ""
+        lines.append(
+            f"{mark}{t['id']} | {t['title']} | policy={t['effective_collect_mode']} "
+            f"(cfg={t['collect_mode']}) | items={len(t['items'])} | memories={t['active_memory_count']}"
+            f"{dirty}{arch}{ws}"
+        )
+    return "\n".join(lines)
+
+
+def _fmt_show(snap: dict, scope: str, *, include_superseded: bool) -> str:
+    if scope == "global":
+        title = "Global Memory"
+        policy = snap["settings"]["default_collect_mode"]
+        cfg_policy = policy
+        ws = ""
+        dirty = snap["global_dirty_since_collect"]
+        m_map = snap["global_map"]
+        memories = snap["global_memories"]
+        items = snap["global_stream"]
+    else:
+        t = next(x for x in snap["tasks"] if x["id"] == scope)
+        title = t["title"]
+        policy = t["effective_collect_mode"]
+        cfg_policy = t["collect_mode"]
+        ws = t.get("workspace_path", "")
+        dirty = t.get("dirty_since_collect", False)
+        m_map = t["map"]
+        memories = t["memories"]
+        items = t["items"]
+
+    out = [f"# {title} ({scope})"]
+    meta = f"collect_policy: {policy} (configured={cfg_policy}) | dirty_since_collect: {dirty}"
+    if ws:
+        meta += f" | workspace: {ws}"
+    out.append(meta)
+
+    out.append("\n## MAP")
+    out.append(m_map.get("summary") or "(empty)")
+    for a in m_map.get("anchors", []):
+        q = f" — \"{a['quote']}\"" if a.get("quote") else ""
+        loc = f" · {a['locator']}" if a.get("locator") else ""
+        out.append(f"  -> {a.get('label') or a.get('item_title')} [{a['item_id']}{loc}]{q}")
+
+    active_mems = [m for m in memories if m.get("status", "active") == "active"]
+    sup_mems = [m for m in memories if m.get("status", "active") != "active"]
+    out.append(f"\n## MEMORY ({len(active_mems)} active, {len(sup_mems)} superseded)")
+    for m in active_mems:
+        pin = " [PINNED]" if m.get("pinned") else ""
+        anc = ""
+        sa = m.get("source_anchor")
+        if isinstance(sa, dict) and sa.get("item_id"):
+            anc = f" (from {sa['item_id']} {sa.get('locator', '')})".rstrip() + ")"
+            if not anc.endswith(")"):
+                anc += ")"
+        out.append(f"  - {m['id']}{pin}: {m['content']}{anc}")
+    if include_superseded and sup_mems:
+        out.append("  [Superseded Memories]")
+        for m in sup_mems:
+            out.append(f"  ~ {m['id']} (by {m.get('superseded_by_id', '')}): {m['content']}")
+
+    out.append(f"\n## STREAM ({len(items)} items)")
+    for it in items:
+        if it.get("status") == "superseded" and not include_superseded:
+            continue
+        flags = []
+        if it.get("exists") is False:
+            flags.append("MISSING")
+        if it.get("status") == "superseded":
+            flags.append("superseded")
+        if it.get("kind") == "audio":
+            flags.append("txt_ready" if it.get("has_transcript") else "audio_only")
+        flag_str = f" [{' '.join(flags)}]" if flags else ""
+        note = it.get("locator_tag") or it.get("preview") or ""
+        note_str = f" — {note}" if note else ""
+        out.append(f"  - {it['id']} | {it['kind']}/{it['format']} | {it['title']}{flag_str}{note_str}")
+    return "\n".join(out)
+
+
+def _fmt_read(payload: dict, *, locator: str, lines_spec: str, raw: bool) -> str:
+    if not payload.get("ok"):
+        raise ValueError(payload.get("error") or "Failed to read item")
+    if payload.get("exists") is False:
+        return f"[MISSING ON DISK] {payload.get('title')} ({payload.get('path')})"
+
+    header = f"# {payload.get('title')} ({payload.get('item_id')}) [{payload.get('kind')}/{payload.get('format')}]"
+    if payload.get("path"):
+        header += f"\npath: {payload['path']}"
+
+    if raw and payload.get("raw_text"):
+        return header + "\n\n" + payload["raw_text"]
+
+    kind = payload.get("kind")
+    fmt = payload.get("format")
+
+    if kind == "session":
+        turns = payload.get("turns") or []
+        if locator:
+            m_idx = next((i for i, t in enumerate(turns) if t["locator"].casefold() == locator.casefold()), None)
+            if m_idx is not None:
+                lo = max(0, m_idx - 3)
+                hi = min(len(turns), m_idx + 12)
+                turns = turns[lo:hi]
+        elif lines_spec and ":" in lines_spec:
+            a, b = lines_spec.split(":", 1)
+            lo = max(0, (int(a) - 1) if a else 0)
+            hi = int(b) if b else len(turns)
+            turns = turns[lo:hi]
+        body = "\n\n".join(f"[{t['locator']}] ({t['role']}):\n{t['text']}" for t in turns)
+        return header + "\n\n" + (body or "(no dialogue turns)")
+
+    if kind == "folder":
+        entries = payload.get("folder_entries") or []
+        listing = "\n".join(f"  {'[dir] ' if e['is_dir'] else ''}{e['relative_path']}" for e in entries)
+        return header + "\n\n" + (listing or "(empty folder)")
+
+    if fmt == "docx":
+        blocks = payload.get("docx_blocks") or []
+        body = "\n\n".join(f"[{b['locator']}] {b['text']}" for b in blocks)
+        return header + "\n\n" + body
+
+    if fmt == "pdf":
+        pages = payload.get("pdf_pages") or []
+        if locator and locator.lower().startswith("p."):
+            try:
+                pnum = int(locator[2:])
+                pages = [p for p in pages if abs(p["page"] - pnum) <= 2]
+            except ValueError:
+                pass
+        body = "\n\n".join(f"[p.{p['page']}]\n{p['text']}" for p in pages)
+        return header + "\n\n" + (body or "(no text extracted from PDF)")
+
+    if kind == "audio":
+        audio = payload.get("audio") or {}
+        info = f"duration: {audio.get('duration_seconds', 0):.1f}s | transcript: {payload.get('transcript_path') or '(none)'}"
+        txt = payload.get("verbatim_text") or "(no transcript yet — run `contexts transcribe`)"
+        return header + "\n" + info + "\n\n" + txt
+
+    # Markdown / TXT / Paste
+    lines = payload.get("lines") or []
+    if lines:
+        if locator and locator.lower().startswith("l"):
+            try:
+                center = int(locator[1:])
+                lines = [ln for ln in lines if center - 15 <= ln["line"] <= center + 45]
+            except ValueError:
+                pass
+        elif lines_spec and ":" in lines_spec:
+            a, b = lines_spec.split(":", 1)
+            lo = int(a) if a else 1
+            hi = int(b) if b else len(lines)
+            lines = [ln for ln in lines if lo <= ln["line"] <= hi]
+        body = "\n".join(f"[L{ln['line']}] {ln['text']}" for ln in lines)
+        return header + "\n\n" + body
+
+    return header + "\n\n" + str(payload.get("verbatim_text") or "")
+
+
+def _fmt_search(state: dict, hits: list[dict], query: str, limit: int, prefix: list[str]) -> str:
+    def excerpt(value: str, width: int) -> str:
+        text = " ".join(value.split())
+        if len(text) <= width:
+            return text
+        pos = max(text.casefold().find(query.casefold()), text.find("«"))
+        start = min(max(pos - width // 3, 0), len(text) - width)
+        return ("…" if start else "") + text[start:start + width] + ("…" if start + width < len(text) else "")
+
+    records = {}
+    maps = {}
+    lines = []
+    related_shown = set()
+    for hit in hits[:limit]:
+        scope = hit["scope_id"]
+        if scope not in records:
+            _, task = store.find_scope(state, scope)
+            items = task["items"] if task else state["global_stream"]
+            memories = task["memories"] if task else state["global_memories"]
+            records[scope] = {r["id"]: r for r in items + memories}
+            maps[scope] = task["map"] if task else state["global_map"]
+        key = hit["memory_id"] or hit["item_id"]
+        record = records[scope].get(key, {})
+        status = record.get("status", "unknown")
+        label = "memory" if hit["memory_id"] else "source"
+        title = "" if hit["memory_id"] else excerpt(hit["title"], 60) + " · "
+        lines.append(f"[{hit['scope_title']} · {label} · {status}] {key}  {title}{excerpt(hit['snippet'], 160)}")
+        anchor = record.get("source_anchor") or {}
+        if anchor.get("quote"):
+            lines.append(f"  {anchor.get('item_title') or hit['item_id']}  “{excerpt(anchor['quote'], 96)}”")
+        if record.get("superseded_by_id"):
+            newer = record["superseded_by_id"]
+            content = records[scope].get(newer, {}).get("content", "")
+            lines.append(f"  → {newer}  {excerpt(content, 96)}")
+        if hit["item_id"] in records[scope]:
+            args = ["read", hit["item_id"]]
+            if hit["locator"]:
+                args.extend(["--locator", hit["locator"]])
+        else:
+            args = ["show", scope, "--superseded"]
+        lines.append("  " + shlex.join(prefix + args))
+        if scope not in related_shown and args[0] == "read":
+            labels = [a["label"] for a in maps[scope].get("anchors", [])
+                      if a.get("label") and a.get("item_id") != hit["item_id"]]
+            if labels:
+                lines.append("  MAP · " + " · ".join(labels[:3]) + "  " + shlex.join(prefix + ["show", scope]))
+                related_shown.add(scope)
+    if len(hits) > limit:
+        lines.append(f"… {len(hits) - limit} more indexed hits (use --limit {len(hits)})")
+    return "\n".join(lines)
+
+
+def _preparse_globals(argv: list[str]) -> tuple[str | None, bool, list[str]]:
+    home = None
+    as_json = False
+    rest: list[str] = []
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--json":
+            as_json = True
+            i += 1
+        elif tok == "--home" and i + 1 < len(argv):
+            home = argv[i + 1]
+            i += 2
+        elif tok.startswith("--home="):
+            home = tok.split("=", 1)[1]
+            i += 1
+        else:
+            rest.append(tok)
+            i += 1
+    return home, as_json, rest
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    home_arg, as_json, rest = _preparse_globals(raw_argv)
+    executable = os.environ.get("CONTEXTS_CLI_EXECUTABLE") or sys.argv[0]
+    prog = Path(executable).name
+
+    if not rest or rest[0] in ("-h", "--help", "help"):
+        sys.stdout.write(HELP_TEXT.replace("usage: contexts", f"usage: {prog}"))
+        return 0
+
+    parser = argparse.ArgumentParser(prog=prog, add_help=False)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_ls = sub.add_parser("ls")
+    p_ls.add_argument("--all", action="store_true")
+    p_ls.add_argument("--cwd", default="")
+
+    p_show = sub.add_parser("show")
+    p_show.add_argument("scope", nargs="?", default="")
+    p_show.add_argument("--cwd", default="")
+    p_show.add_argument("--superseded", action="store_true")
+
+    p_read = sub.add_parser("read")
+    p_read.add_argument("item_id")
+    p_read.add_argument("--scope", default="")
+    p_read.add_argument("--locator", default="")
+    p_read.add_argument("--lines", default="")
+    p_read.add_argument("--subpath", default="")
+    p_read.add_argument("--raw", action="store_true")
+
+    p_search = sub.add_parser("search")
+    p_search.add_argument("query")
+    p_search.add_argument("--scope", default="")
+    p_search.add_argument("--limit", type=int)
+
+    p_sess = sub.add_parser("sessions")
+    p_sess.add_argument("--cwd", default="")
+    p_sess.add_argument("--provider", default="")
+    p_sess.add_argument("--query", default="")
+    p_sess.add_argument("--limit", type=int, default=40)
+
+    p_tc = sub.add_parser("task-create")
+    p_tc.add_argument("title")
+    p_tc.add_argument("--workspace", default="")
+    p_tc.add_argument("--policy", default="inherit", choices=["inherit", "auto", "manual"])
+
+    p_tu = sub.add_parser("task-update")
+    p_tu.add_argument("scope")
+    p_tu.add_argument("--title", default=None)
+    p_tu.add_argument("--workspace", default=None)
+    p_tu.add_argument("--policy", default=None, choices=["inherit", "auto", "manual"])
+    p_tu.add_argument("--archive", action="store_true")
+    p_tu.add_argument("--unarchive", action="store_true")
+
+    p_add = sub.add_parser("add")
+    p_add.add_argument("scope")
+    p_add.add_argument("paths", nargs="+")
+
+    p_link = sub.add_parser("link-session")
+    p_link.add_argument("scope")
+    p_link.add_argument("sessions", nargs="+")
+
+    p_paste = sub.add_parser("paste")
+    p_paste.add_argument("scope")
+    p_paste.add_argument("--title", default="")
+    p_paste.add_argument("--text", default=None)
+
+    p_col = sub.add_parser("collect")
+    p_col.add_argument("scope")
+    p_col.add_argument("--payload", default=None)
+
+    p_map = sub.add_parser("map-set")
+    p_map.add_argument("scope")
+    p_map.add_argument("--summary", required=True)
+    p_map.add_argument("--anchor", action="append", default=[])
+
+    p_madd = sub.add_parser("memory-add")
+    p_madd.add_argument("scope")
+    p_madd.add_argument("content")
+    p_madd.add_argument("--supersedes", default="")
+    p_madd.add_argument("--item", default="")
+    p_madd.add_argument("--locator", default="")
+    p_madd.add_argument("--quote", default="")
+    p_madd.add_argument("--pin", action="store_true")
+
+    p_mupd = sub.add_parser("memory-update")
+    p_mupd.add_argument("scope")
+    p_mupd.add_argument("memory_id")
+    p_mupd.add_argument("--content", default=None)
+    p_mupd.add_argument("--status", default=None, choices=["active", "superseded"])
+    p_mupd.add_argument("--pin", action="store_true")
+    p_mupd.add_argument("--unpin", action="store_true")
+
+    p_itag = sub.add_parser("item-tag")
+    p_itag.add_argument("scope")
+    p_itag.add_argument("item_id")
+    p_itag.add_argument("--tag", default=None)
+    p_itag.add_argument("--status", default=None, choices=["active", "superseded"])
+
+    p_tr = sub.add_parser("transcribe")
+    p_tr.add_argument("scope")
+    p_tr.add_argument("item_id")
+
+    p_pr = sub.add_parser("prune-missing")
+    p_pr.add_argument("scope")
+
+    args = parser.parse_args(rest)
+
+    def _log_activity(command: str, *, scope: str = "", summary: str = "", query: str = "", item_id: str = "", item_title: str = "", hit_count: int = 0) -> None:
+        try:
+            store.record_activity(
+                home,
+                command=command,
+                scope=scope,
+                summary=summary,
+                query=query,
+                item_id=item_id,
+                item_title=item_title,
+                hit_count=hit_count,
+            )
+        except Exception:
+            pass
+
+    try:
+        home = store.resolve_home(home_arg)
+        cmd = args.cmd
+        if cmd == "ls":
+            snap = store.build_snapshot(home)
+            _log_activity("ls", summary="查看全局与项目列表")
+            if as_json:
+                return _out(snap, as_json=True)
+            return _out(_fmt_ls(snap, show_all=args.all, cwd=args.cwd), as_json=False)
+
+        if cmd == "show":
+            snap = store.build_snapshot(home)
+            scope = collector.resolve_scope(snap, args.scope, cwd=args.cwd)
+            _log_activity("show", scope=scope, summary="查看工作区路标")
+            if as_json:
+                if scope == "global":
+                    return _out({
+                        "scope": "global",
+                        "collect_policy": snap["settings"]["default_collect_mode"],
+                        "map": snap["global_map"],
+                        "memories": snap["global_memories"],
+                        "stream": snap["global_stream"],
+                    }, as_json=True)
+                t = next(x for x in snap["tasks"] if x["id"] == scope)
+                return _out(t, as_json=True)
+            return _out(_fmt_show(snap, scope, include_superseded=args.superseded), as_json=False)
+
+        if cmd == "read":
+            state = store.load_state(home)
+            scope, item = collector.find_item_across_scopes(state, args.item_id, scope_hint=args.scope)
+            payload = denoiser.build_reader_payload(item, subpath=args.subpath)
+            _log_activity(
+                "read",
+                scope=scope,
+                summary=f"读取原件「{item.get('title', item['id'])}」",
+                item_id=item["id"],
+                item_title=str(item.get("title") or ""),
+            )
+            if as_json:
+                return _out(payload, as_json=True)
+            return _out(_fmt_read(payload, locator=args.locator, lines_spec=args.lines, raw=args.raw), as_json=False)
+
+        if cmd == "search":
+            if args.limit is not None and args.limit < 1:
+                raise ValueError("--limit must be positive")
+            state = store.load_state(home)
+            scope_id = collector.resolve_scope(state, args.scope) if args.scope else ""
+            hits = store.search_contexts(home, args.query, scope=scope_id)
+            _log_activity(
+                "search",
+                scope=scope_id or (hits[0]["scope_id"] if hits else ""),
+                summary=f"检索「{args.query}」命中 {len(hits)} 条",
+                query=args.query,
+                hit_count=len(hits),
+            )
+            if hits and prog in ("ctxs", "ctx") and not as_json:
+                prefix = [executable] + (["--home", home_arg] if home_arg else [])
+                return _out(_fmt_search(state, hits, args.query, args.limit or 5, prefix), as_json=False)
+            hits = hits[:args.limit]
+            if as_json:
+                return _out({"ok": True, "hits": hits}, as_json=True)
+            if not hits:
+                return _out("(no matches)", as_json=False)
+            lines = [f"- [{h['scope_title']}] ({h['kind']}) {h['item_id'] or h['memory_id']}: {h['title']} | {h['snippet']}" for h in hits]
+            return _out("\n".join(lines), as_json=False)
+
+        if cmd == "sessions":
+            q = args.query
+            manifest = demo.load_manifest(home)
+            if manifest is None:
+                scan = session_scanner.discover_sessions(query=q, provider=args.provider, limit=args.limit)
+            else:
+                scan = demo.discover_sessions(manifest, query=q, provider=args.provider, limit=args.limit)
+            sessions = scan["sessions"]
+            if args.cwd:
+                norm_cwd = str(Path(args.cwd).expanduser().resolve())
+                filtered = [s for s in sessions if s.get("cwd") and (norm_cwd == s["cwd"] or norm_cwd.startswith(s["cwd"].rstrip("/") + "/"))]
+                if filtered:
+                    sessions = filtered
+            if as_json:
+                return _out({"ok": True, "sessions": sessions, "workspaces": scan["workspaces"]}, as_json=True)
+            lines = [f"- {s['id']} | {s['provider']} | {s['turn_count']} turns | cwd={s['cwd'] or '-'} | {s['title']} | {s['path']}" for s in sessions]
+            return _out("\n".join(lines) if lines else "(no sessions found)", as_json=False)
+
+        if cmd == "task-create":
+            task = store.create_task(home, title=args.title, workspace_path=args.workspace, collect_mode=args.policy, auto_index=True)
+            return _out(task if as_json else f"Created {task['id']}: {task['title']}", as_json=as_json)
+
+        if cmd == "task-update":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            if scope == "global":
+                raise ValueError("Cannot task-update 'global'")
+            patch: dict = {}
+            if args.title is not None:
+                patch["title"] = args.title
+            if args.workspace is not None:
+                patch["workspace_path"] = args.workspace
+            if args.policy is not None:
+                patch["collect_mode"] = args.policy
+            if args.archive:
+                patch["archived"] = True
+            elif args.unarchive:
+                patch["archived"] = False
+            task = store.update_task(home, scope, patch)
+            return _out(task if as_json else f"Updated {task['id']}: {task['title']}", as_json=as_json)
+
+        if cmd == "add":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            added = store.add_path_items(home, scope, args.paths)
+            _log_activity("add", scope=scope, summary=f"接入 {len(added)} 份资料")
+            return _out({"ok": True, "added": added} if as_json else f"Added {len(added)} item(s) to {scope}", as_json=as_json)
+
+        if cmd == "link-session":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            manifest = demo.load_manifest(home)
+            if manifest is None:
+                scan = session_scanner.discover_sessions(limit=250)
+            else:
+                scan = demo.discover_sessions(manifest, limit=250)
+            by_id = {s["id"]: s for s in scan["sessions"]}
+            by_sid = {s["session_id"]: s for s in scan["sessions"]}
+            chosen: list[dict] = []
+            for token in args.sessions:
+                if token in by_id:
+                    chosen.append(by_id[token])
+                elif token in by_sid:
+                    chosen.append(by_sid[token])
+                else:
+                    chosen.append({"path": token})
+            added = store.add_sessions(home, scope, chosen)
+            _log_activity("link-session", scope=scope, summary=f"关联 {len(added)} 场会话")
+            return _out({"ok": True, "added": added} if as_json else f"Linked {len(added)} session(s) to {scope}", as_json=as_json)
+
+        if cmd == "paste":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            txt = args.text if args.text is not None else sys.stdin.read()
+            item = store.add_paste_item(home, scope, text=txt, title=args.title)
+            _log_activity("paste", scope=scope, summary=f"粘贴原话「{item.get('title', '')}」", item_id=item["id"], item_title=str(item.get("title") or ""))
+            return _out(item if as_json else f"Added paste {item['id']} to {scope}", as_json=as_json)
+
+        if cmd == "collect":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            raw_json = args.payload if args.payload is not None else sys.stdin.read()
+            payload = json.loads(raw_json)
+            res = collector.apply_collect_payload(home, scope, payload, strict_quotes=True)
+            _log_activity("collect", scope=scope, summary=f"整合 +{res['added_memories']} 条判断 · {res['anchors']} 锚点")
+            return _out(res if as_json else f"Collected {scope}: +{res['added_memories']} memories, {res['superseded_memories']} superseded, {res['anchors']} anchors", as_json=as_json)
+
+        if cmd == "map-set":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            anchors = [json.loads(a) for a in args.anchor]
+            res = collector.set_map(home, scope, args.summary, anchors, strict_quotes=True)
+            _log_activity("map-set", scope=scope, summary=f"更新路标 ({res['anchors']} 锚点)")
+            return _out(res if as_json else f"Updated MAP for {scope} ({res['anchors']} anchors)", as_json=as_json)
+
+        if cmd == "memory-add":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            sup = [s.strip() for s in args.supersedes.split(",") if s.strip()]
+            res = collector.add_memory_with_supersede(
+                home,
+                scope,
+                args.content,
+                supersedes_ids=sup,
+                item_id=args.item,
+                locator=args.locator,
+                quote=args.quote,
+                pinned=args.pin,
+                strict_quotes=True,
+            )
+            _log_activity("memory-add", scope=scope, summary=f"写入关键判断（替换 {res['superseded_count']} 条）")
+            return _out(res if as_json else f"Added {res['memory']['id']} (superseded {res['superseded_count']})", as_json=as_json)
+
+        if cmd == "memory-update":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            patch = {}
+            if args.content is not None:
+                patch["content"] = args.content
+            if args.status is not None:
+                patch["status"] = args.status
+            if args.pin:
+                patch["pinned"] = True
+            elif args.unpin:
+                patch["pinned"] = False
+            mem = store.update_memory(home, scope, args.memory_id, patch)
+            _log_activity("memory-update", scope=scope, summary=f"调整记忆状态 ({mem['status']})")
+            return _out(mem if as_json else f"Updated {mem['id']} ({mem['status']})", as_json=as_json)
+
+        if cmd == "item-tag":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            with store.state_lock(home):
+                latest = store.load_state(home)
+                items = latest["global_stream"] if scope == "global" else next(t["items"] for t in latest["tasks"] if t["id"] == scope)
+                target = next((it for it in items if it.get("id") == args.item_id), None)
+                if target is None:
+                    raise ValueError(f"Item not found: {args.item_id}")
+                if args.tag is not None:
+                    target["locator_tag"] = args.tag[:120]
+                if args.status is not None:
+                    target["status"] = args.status
+                store.save_state(home, latest)
+            _log_activity("item-tag", scope=scope, summary=f"标注资料「{target.get('title', '')}」", item_id=args.item_id, item_title=str(target.get("title") or ""))
+            return _out(target if as_json else f"Tagged {args.item_id}", as_json=as_json)
+
+        if cmd == "transcribe":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            res = store.transcribe_audio_item(home, scope, args.item_id)
+            return _out(res if as_json else f"Transcribed {args.item_id} -> {res['transcript_path']}", as_json=as_json)
+
+        if cmd == "prune-missing":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope)
+            removed = store.prune_missing_items(home, scope)
+            return _out({"ok": True, "removed_count": removed} if as_json else f"Pruned {removed} missing reference(s) from {scope}", as_json=as_json)
+
+    except Exception as exc:
+        if as_json:
+            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False) + "\n")
+        else:
+            sys.stderr.write(f"error: {exc}\n")
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

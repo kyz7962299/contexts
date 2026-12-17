@@ -1,0 +1,353 @@
+"""Pure-deterministic context collection & verbatim anchor verification for external Agents/CLI.
+
+Never invokes any LLM, network call, or subprocess. External AI Agents call the
+`contexts` CLI to read raw context and submit verified MAP / MEMORY / Superseded mutations.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+from contexts_core import denoiser
+from contexts_core import store
+
+
+class CollectValidationError(ValueError):
+    """Raised when an Agent submits an invalid scope, item_id, or non-verbatim quote."""
+
+
+def resolve_scope(state: dict, identifier: str = "", cwd: str = "") -> str:
+    """Resolve 'global', task ID, exact title, workspace cwd match, or unique title substring."""
+    ident = identifier.strip()
+    if ident.lower() == "global":
+        return "global"
+
+    tasks = state.get("tasks", [])
+    if ident:
+        for t in tasks:
+            if t.get("id") == ident:
+                return ident
+        cf = ident.casefold()
+        exact_title = [t["id"] for t in tasks if str(t.get("title", "")).casefold() == cf]
+        if len(exact_title) == 1:
+            return exact_title[0]
+        if len(exact_title) > 1:
+            raise CollectValidationError(f"Ambiguous task title '{ident}': pass explicit task id")
+        partial = [t["id"] for t in tasks if cf in str(t.get("title", "")).casefold()]
+        if len(partial) == 1:
+            return partial[0]
+        if len(partial) > 1:
+            raise CollectValidationError(f"Multiple tasks match '{ident}': pass explicit task id")
+        raise CollectValidationError(f"Unknown scope or task: {ident}")
+
+    if cwd:
+        norm_cwd = str(Path(cwd).expanduser().resolve())
+        best_id = ""
+        best_len = -1
+        for t in tasks:
+            if t.get("archived"):
+                continue
+            ws = str(t.get("workspace_path") or "").strip()
+            if not ws:
+                continue
+            try:
+                norm_ws = str(Path(ws).expanduser().resolve())
+            except OSError:
+                continue
+            if norm_cwd == norm_ws or norm_cwd.startswith(norm_ws.rstrip("/") + "/"):
+                if len(norm_ws) > best_len:
+                    best_len = len(norm_ws)
+                    best_id = t["id"]
+        if best_id:
+            return best_id
+
+    raise CollectValidationError("No matching scope specified (pass 'global', task id/title, or --cwd)")
+
+
+def find_item_across_scopes(state: dict, item_id: str, scope_hint: str = "") -> tuple[str, dict]:
+    if scope_hint:
+        resolved = resolve_scope(state, scope_hint)
+        items = state["global_stream"] if resolved == "global" else next(t["items"] for t in state["tasks"] if t["id"] == resolved)
+        for it in items:
+            if it.get("id") == item_id:
+                return resolved, it
+        raise CollectValidationError(f"Item '{item_id}' not found in scope '{resolved}'")
+
+    for it in state.get("global_stream", []):
+        if it.get("id") == item_id:
+            return "global", it
+    for t in state.get("tasks", []):
+        for it in t.get("items", []):
+            if it.get("id") == item_id:
+                return t["id"], it
+    raise CollectValidationError(f"Item '{item_id}' not found")
+
+
+def _normalize_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def verify_quote_and_locator(
+    quote: str,
+    requested_locator: str,
+    collect_text: str,
+    *,
+    strict: bool = True,
+) -> tuple[str, str]:
+    q = quote.strip()
+    req_loc = requested_locator.strip()
+    if not q:
+        return req_loc, ""
+    if not collect_text:
+        if strict:
+            raise CollectValidationError("Cannot verify quote against an empty/unreadable item")
+        return req_loc, ""
+
+    idx = collect_text.find(q)
+    if idx < 0:
+        idx = collect_text.casefold().find(q.casefold())
+    if idx >= 0:
+        prefix = collect_text[:idx]
+        markers = re.findall(r"\[(Turn \d+|L\d+|§\d+|p\.\d+|\d{2}:\d{2}(?::\d{2})?)\]", prefix)
+        resolved_loc = markers[-1] if markers else req_loc
+        return resolved_loc, collect_text[idx: idx + len(q)]
+
+    if _normalize_ws(q).casefold() in _normalize_ws(collect_text).casefold():
+        return req_loc, q
+
+    if strict:
+        raise CollectValidationError(
+            f"Quote not found verbatim in source item (locator='{req_loc}'): {q[:80]!r}. "
+            "Read the item first and copy an exact verbatim substring."
+        )
+    return req_loc, ""
+
+
+def _load_active_item_texts(state: dict, scope: str) -> tuple[dict[str, str], dict[str, str]]:
+    kind, task = store.find_scope(state, scope)
+    items = state["global_stream"] if kind == "global" else task["items"]
+    texts_by_id: dict[str, str] = {}
+    titles_by_id: dict[str, str] = {}
+    for it in items:
+        ext = denoiser.extract_for_index_and_collect(it)
+        if not ext.get("exists", True):
+            continue
+        ct = str(ext.get("collect_text") or ext.get("verbatim_text") or "").strip()
+        texts_by_id[it["id"]] = ct
+        titles_by_id[it["id"]] = str(it.get("title") or "")
+    return texts_by_id, titles_by_id
+
+
+def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quotes: bool = True) -> dict:
+    """Validate and persist an external Agent's Collect JSON payload."""
+    if not isinstance(payload, dict):
+        raise CollectValidationError("Collect payload must be a JSON object")
+
+    state = store.load_state(home)
+    kind, task = store.find_scope(state, scope)
+    memories = state["global_memories"] if kind == "global" else task["memories"]
+    active_memories = {m["id"]: m for m in memories if m.get("status", "active") == "active"}
+    texts_by_id, titles_by_id = _load_active_item_texts(state, scope)
+
+    verified_anchors: list[dict] = []
+    for raw_a in payload.get("map_anchors", []) if isinstance(payload.get("map_anchors"), list) else []:
+        if not isinstance(raw_a, dict):
+            continue
+        iid = str(raw_a.get("item_id") or "").strip()
+        if iid not in texts_by_id:
+            if strict_quotes and iid:
+                raise CollectValidationError(f"map_anchors references unknown/missing item_id: {iid}")
+            continue
+        loc, verified_q = verify_quote_and_locator(
+            str(raw_a.get("quote") or ""),
+            str(raw_a.get("locator") or ""),
+            texts_by_id[iid],
+            strict=strict_quotes,
+        )
+        verified_anchors.append({
+            "label": str(raw_a.get("label") or titles_by_id[iid]).strip(),
+            "item_id": iid,
+            "item_title": titles_by_id[iid],
+            "locator": loc,
+            "quote": verified_q,
+        })
+
+    ts = store.now_iso()
+    new_memories: list[dict] = []
+    superseded_map: dict[str, str] = {}
+
+    for raw_m in payload.get("add_memories", []) if isinstance(payload.get("add_memories"), list) else []:
+        if not isinstance(raw_m, dict):
+            continue
+        content = str(raw_m.get("content") or "").strip()
+        if not content:
+            continue
+        iid = str(raw_m.get("item_id") or "").strip()
+        anchor = None
+        if iid:
+            if iid not in texts_by_id:
+                if strict_quotes:
+                    raise CollectValidationError(f"add_memories references unknown/missing item_id: {iid}")
+            else:
+                loc, verified_q = verify_quote_and_locator(
+                    str(raw_m.get("quote") or ""),
+                    str(raw_m.get("locator") or ""),
+                    texts_by_id[iid],
+                    strict=strict_quotes,
+                )
+                anchor = {
+                    "label": titles_by_id[iid],
+                    "item_id": iid,
+                    "item_title": titles_by_id[iid],
+                    "locator": loc,
+                    "quote": verified_q,
+                }
+        mem_id = store.new_id("mem")
+        new_memories.append({
+            "id": mem_id,
+            "scope": "global" if kind == "global" else "task",
+            "content": content,
+            "status": "active",
+            "pinned": bool(raw_m.get("pinned", False)),
+            "created_at": ts,
+            "superseded_by_id": "",
+            "source_anchor": anchor,
+        })
+        for old_id in raw_m.get("supersedes_ids", []) if isinstance(raw_m.get("supersedes_ids"), list) else []:
+            old_str = str(old_id)
+            old_mem = active_memories.get(old_str)
+            if old_mem and not old_mem.get("pinned", False):
+                superseded_map[old_str] = mem_id
+
+    annotations_by_id: dict[str, dict] = {}
+    for ann in payload.get("item_annotations", []) if isinstance(payload.get("item_annotations"), list) else []:
+        if isinstance(ann, dict):
+            iid = str(ann.get("item_id") or "").strip()
+            if iid in texts_by_id:
+                annotations_by_id[iid] = ann
+
+    with store.state_lock(home):
+        latest = store.load_state(home)
+        l_kind, l_task = store.find_scope(latest, scope)
+        target_memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
+        target_items = latest["global_stream"] if l_kind == "global" else l_task["items"]
+
+        for m in target_memories:
+            if m.get("id") in superseded_map and not m.get("pinned", False):
+                m["status"] = "superseded"
+                m["superseded_by_id"] = superseded_map[m["id"]]
+
+        for new_m in reversed(new_memories):
+            target_memories.insert(0, new_m)
+
+        for it in target_items:
+            ann = annotations_by_id.get(it.get("id", ""))
+            if ann:
+                tag = str(ann.get("locator_tag") or "").strip()
+                if tag:
+                    it["locator_tag"] = tag[:120]
+                if ann.get("superseded") is True:
+                    it["status"] = "superseded"
+                elif ann.get("superseded") is False:
+                    it["status"] = "active"
+
+        existing_map = latest["global_map"] if l_kind == "global" else l_task["map"]
+        summary_val = payload.get("map_summary")
+        final_summary = str(summary_val).strip() if isinstance(summary_val, str) else str(existing_map.get("summary") or "")
+        final_anchors = verified_anchors if "map_anchors" in payload else existing_map.get("anchors", [])
+        updated_map = {
+            "summary": final_summary,
+            "updated_at": ts,
+            "anchors": final_anchors,
+        }
+        if l_kind == "global":
+            latest["global_map"] = updated_map
+            latest["global_dirty_since_collect"] = False
+        else:
+            l_task["map"] = updated_map
+            l_task["dirty_since_collect"] = False
+            l_task["last_collected_at"] = ts
+            l_task["updated_at"] = ts
+
+        store.save_state(home, latest)
+
+    return {
+        "ok": True,
+        "scope": scope,
+        "added_memories": len(new_memories),
+        "superseded_memories": len(superseded_map),
+        "anchors": len(verified_anchors),
+    }
+
+
+def set_map(home: Path, scope: str, summary: str, anchors: list[dict], *, strict_quotes: bool = True) -> dict:
+    return apply_collect_payload(
+        home,
+        scope,
+        {"map_summary": summary, "map_anchors": anchors},
+        strict_quotes=strict_quotes,
+    )
+
+
+def add_memory_with_supersede(
+    home: Path,
+    scope: str,
+    content: str,
+    *,
+    supersedes_ids: list[str] | None = None,
+    item_id: str = "",
+    locator: str = "",
+    quote: str = "",
+    pinned: bool = False,
+    strict_quotes: bool = True,
+) -> dict:
+    clean = content.strip()
+    if not clean:
+        raise CollectValidationError("Memory content cannot be empty")
+    state = store.load_state(home)
+    kind, task = store.find_scope(state, scope)
+    texts_by_id, titles_by_id = _load_active_item_texts(state, scope)
+
+    anchor = None
+    if item_id:
+        if item_id not in texts_by_id:
+            raise CollectValidationError(f"Unknown or missing item_id: {item_id}")
+        loc, verified_q = verify_quote_and_locator(quote, locator, texts_by_id[item_id], strict=strict_quotes)
+        anchor = {
+            "label": titles_by_id[item_id],
+            "item_id": item_id,
+            "item_title": titles_by_id[item_id],
+            "locator": loc,
+            "quote": verified_q,
+        }
+
+    ts = store.now_iso()
+    mem_id = store.new_id("mem")
+    mem = {
+        "id": mem_id,
+        "scope": "global" if kind == "global" else "task",
+        "content": clean,
+        "status": "active",
+        "pinned": bool(pinned),
+        "created_at": ts,
+        "superseded_by_id": "",
+        "source_anchor": anchor,
+    }
+    sup_ids = set(supersedes_ids or [])
+    superseded_count = 0
+
+    with store.state_lock(home):
+        latest = store.load_state(home)
+        l_kind, l_task = store.find_scope(latest, scope)
+        memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
+        for m in memories:
+            if m.get("id") in sup_ids and m.get("status", "active") == "active" and not m.get("pinned", False):
+                m["status"] = "superseded"
+                m["superseded_by_id"] = mem_id
+                superseded_count += 1
+        memories.insert(0, mem)
+        if l_kind == "task":
+            l_task["updated_at"] = ts
+        store.save_state(home, latest)
+
+    return {"ok": True, "memory": mem, "superseded_count": superseded_count}
