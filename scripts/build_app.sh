@@ -2,9 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-python3 - <<'PY'
+python3 -B - "$@" <<'PY'
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -14,14 +15,25 @@ import shlex
 import shutil
 import subprocess
 from pathlib import Path
+from scripts.version import next_beta, release_version
 
+parser = argparse.ArgumentParser(prog="build_app.sh")
+parser.add_argument("--beta", action="store_true", help="build a numbered local Beta without replacing the release app")
+args = parser.parse_args()
 root = Path.cwd()
 app_name = os.environ.get("CONTEXTS_APP_NAME", "Contexts").strip() or "Contexts"
 bundle_id = os.environ.get("CONTEXTS_BUNDLE_ID", "local.contexts.app").strip() or "local.contexts.app"
 icon_name = os.environ.get("CONTEXTS_APP_ICON", "logo2").strip() or "logo2"
-default_build = "43" if bundle_id == "local.contexts.beta" else "2"
-build_version = os.environ.get("CONTEXTS_BUILD_VERSION", default_build).strip() or default_build
-app_version = os.environ.get("CONTEXTS_APP_VERSION", "0.1.0").strip() or "0.1.0"
+version, build = release_version()
+app_version = os.environ.get("CONTEXTS_APP_VERSION", "").strip() or version
+if args.beta:
+    bundle_id = "local.contexts.beta"
+    build_version = next_beta()
+    app_name = f"Contexts Beta {build_version}"
+else:
+    build_version = os.environ.get("CONTEXTS_BUILD_VERSION", "").strip() or (
+        next_beta() if bundle_id == "local.contexts.beta" else build
+    )
 exec_name = "Contexts"
 sign_identity = os.environ.get("CONTEXTS_SIGN_IDENTITY", "-").strip() or "-"
 sign_options = [] if sign_identity == "-" else ["--options", "runtime", "--timestamp"]
@@ -210,6 +222,7 @@ info = {
     "NSPrincipalClass": "NSApplication",
     "NSHighResolutionCapable": True,
     "ContextsGitHubRepo": github_repo,
+    "ContextsUpdatePublicKey": (root / "scripts/update-public-key.txt").read_text().strip(),
 }
 info.update(plistlib.loads(icon_info.read_bytes()))
 (contents / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -300,8 +313,10 @@ if final_app.exists():
 staging.rename(final_app)
 
 final_app.touch()
+if args.beta:
+    (root / "build" / "last-beta").write_text(build_version + "\n")
 lsregister = Path("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
-if os.environ.get("CONTEXTS_REGISTER_APP", "1") != "0" and lsregister.is_file():
+if not args.beta and os.environ.get("CONTEXTS_REGISTER_APP", "1") != "0" and lsregister.is_file():
     subprocess.run([str(lsregister), "-f", str(final_app)], check=False)
 print(f"Built signed app: {final_app}")
 PY

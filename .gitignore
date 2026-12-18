@@ -8,15 +8,13 @@ dist/
 .pytest_cache/
 *.swp
 *~
-branding/*.mp4
 .vercel
 
-# Local-only website, project maps, branding & demo fixtures
-website/
+# Local-only project maps, product/qa/ops layers & demo fixtures
 PROJECT_MAP.md
 CODEBASE.md
-branding/
+product/
+qa/
+ops/
 docs/
 demo_workspaces/
-scripts/seed_website_mocks.py
-scripts/website_cli_demo.sh

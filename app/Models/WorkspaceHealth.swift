@@ -14,6 +14,7 @@ struct WorkspaceHealth: Codable, Equatable, Sendable {
     let outdatedCount: Int
     let incorrectCount: Int
     let hasProjectMap: Bool
+    let projectMapOversized: Bool?
     let hasGoal: Bool
     let activeMemoryCount: Int
     let ctxCallCount: Int?
@@ -60,6 +61,7 @@ struct WorkspaceHealth: Codable, Equatable, Sendable {
         case outdatedCount = "outdated_count"
         case incorrectCount = "incorrect_count"
         case hasProjectMap = "has_project_map"
+        case projectMapOversized = "project_map_oversized"
         case hasGoal = "has_goal"
         case activeMemoryCount = "active_memory_count"
         case ctxCallCount = "ctx_call_count"

@@ -102,8 +102,8 @@ private func drawBackground(cg: CGContext, size: NSSize) throws {
     let w = size.width
     let colorSpace = CGColorSpaceCreateDeviceRGB()
 
-    // Upper drag stage (topY 0..278): calm neutral Apple silver-white
-    let stageRect = topRect(0, 0, w, 278, canvasHeight: h)
+    // Upper drag stage (topY 0..240): calm neutral Apple silver-white
+    let stageRect = topRect(0, 0, w, 240, canvasHeight: h)
     cg.saveGState()
     cg.clip(to: stageRect)
     let stageColors = [
@@ -120,7 +120,20 @@ private func drawBackground(cg: CGContext, size: NSSize) throws {
     }
     cg.restoreGState()
 
-    // Apple SF Symbol arrow.right centered between {166, 134} and {434, 134}
+    let ink = NSColor(srgbRed: 0.22, green: 0.22, blue: 0.24, alpha: 1)
+    let muted = NSColor(srgbRed: 0.36, green: 0.36, blue: 0.38, alpha: 1)
+    drawText(
+        "将 Contexts 拖到「应用程序」",
+        in: topRect(0, 24, w, 23, canvasHeight: h),
+        font: .systemFont(ofSize: 16, weight: .medium), color: ink, alignment: .center
+    )
+    drawText(
+        "Drag Contexts to Applications",
+        in: topRect(0, 48, w, 20, canvasHeight: h),
+        font: .systemFont(ofSize: 14), color: muted, alignment: .center
+    )
+
+    // Finder places the icon center 32 pt below the stored y coordinate.
     let arrow = try configuredSymbol(
         "arrow.right",
         pointSize: 24,
@@ -131,15 +144,15 @@ private func drawBackground(cg: CGContext, size: NSSize) throws {
     arrow.draw(
         in: topRect(
             (w - arrowSize.width) / 2,
-            134 - arrowSize.height / 2,
+            136 - arrowSize.height / 2,
             arrowSize.width,
             arrowSize.height,
             canvasHeight: h
         )
     )
 
-    // Quiet bottom strip (topY 278..376) with 1pt hairline divider
-    let footerRect = topRect(0, 278, w, 98, canvasHeight: h)
+    // Quiet bottom strip (topY 240..400) with 1pt hairline divider
+    let footerRect = topRect(0, 240, w, h - 240, canvasHeight: h)
     cg.saveGState()
     cg.setFillColor(NSColor(srgbRed: 0.925, green: 0.925, blue: 0.937, alpha: 1).cgColor)
     cg.fill(footerRect)
@@ -148,25 +161,27 @@ private func drawBackground(cg: CGContext, size: NSSize) throws {
     cg.saveGState()
     cg.setStrokeColor(NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.08).cgColor)
     cg.setLineWidth(1.0)
-    let dividerY = h - 278.5
+    let dividerY = h - 240.5
     cg.move(to: CGPoint(x: 0, y: dividerY))
     cg.addLine(to: CGPoint(x: w, y: dividerY))
     cg.strokePath()
     cg.restoreGState()
 
     drawText(
-        "如果你是 macOS 新手，首次打开若提示无法验证，打开右侧指南。",
-        in: topRect(32, 319, 412, 20, canvasHeight: h),
-        font: NSFont.systemFont(ofSize: 12.5, weight: .regular),
-        color: NSColor(srgbRed: 0.361, green: 0.361, blue: 0.380, alpha: 1)
+        "如果 macOS 提示无法验证 Contexts，请打开右侧指南。",
+        in: topRect(30, 298, 406, 22, canvasHeight: h),
+        font: .systemFont(ofSize: 13.5, weight: .medium), color: ink
+    )
+    drawText(
+        "If macOS can’t verify Contexts, open the guide on the right.",
+        in: topRect(30, 322, 406, 20, canvasHeight: h),
+        font: .systemFont(ofSize: 13), color: muted
     )
 }
 
 private func drawGuideIcon(cg: CGContext, size: NSSize) throws {
     cg.clear(CGRect(origin: .zero, size: size))
 
-    // Native Apple SF Symbol anchored low inside the 512x512 canvas so within Finder's
-    // 104pt slot at {518, 290} it sits cleanly inside the y = 278..376 footer above its label.
     let symbol = try configuredSymbol(
         "questionmark.text.page",
         pointSize: 205,
@@ -176,7 +191,7 @@ private func drawGuideIcon(cg: CGContext, size: NSSize) throws {
     let symSize = symbol.size
     let target = CGRect(
         x: (size.width - symSize.width) / 2,
-        y: 26,
+        y: (size.height - symSize.height) / 2 - 48,
         width: symSize.width,
         height: symSize.height
     )
@@ -198,15 +213,15 @@ private func drawPreviewComposite(cg: CGContext, size: NSSize, appPath: String) 
     let h = size.height
 
     let items: [(image: NSImage, cx: CGFloat, cyTop: CGFloat, label: String)] = [
-        (appIcon, 166, 134, URL(filePath: appPath).deletingPathExtension().lastPathComponent),
-        (appsFolderIcon, 434, 134, "Applications"),
-        (guideImage, 518, 290, "macOS 新手指南"),
+        (appIcon, 166, 136, URL(filePath: appPath).deletingPathExtension().lastPathComponent),
+        (appsFolderIcon, 434, 136, "Applications"),
+        (guideImage, 512, 300, "指南 Guide"),
     ]
 
     for item in items {
         let iconRect = topRect(item.cx - 52, item.cyTop - 52, 104, 104, canvasHeight: h)
         item.image.draw(in: iconRect)
-        let labelRect = topRect(item.cx - 72, item.cyTop + 58, 144, 20, canvasHeight: h)
+        let labelRect = topRect(item.cx - 72, item.cyTop + 60, 144, 20, canvasHeight: h)
         drawText(
             item.label,
             in: labelRect,
@@ -223,7 +238,7 @@ private func main() throws {
         throw RenderError.usage("Usage: render_dmg_assets.swift --out <dir> | --apply-icon <icon.png> <target> | --preview-composite <app_path> <out_png>")
     }
 
-    let canvasSize = NSSize(width: 600, height: 376)
+    let canvasSize = NSSize(width: 600, height: 400)
 
     switch mode {
     case "--out":
@@ -233,10 +248,10 @@ private func main() throws {
         let outDir = URL(filePath: args[1], directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-        let bg1x = try renderBitmap(pixelWidth: 600, pixelHeight: 376, pointSize: canvasSize) { cg in
+        let bg1x = try renderBitmap(pixelWidth: 600, pixelHeight: 400, pointSize: canvasSize) { cg in
             try drawBackground(cg: cg, size: canvasSize)
         }
-        let bg2x = try renderBitmap(pixelWidth: 1200, pixelHeight: 752, pointSize: canvasSize) { cg in
+        let bg2x = try renderBitmap(pixelWidth: 1200, pixelHeight: 800, pointSize: canvasSize) { cg in
             try drawBackground(cg: cg, size: canvasSize)
         }
         let iconSize = NSSize(width: 512, height: 512)
@@ -254,7 +269,7 @@ private func main() throws {
         }
         let outURL = URL(filePath: args[2], directoryHint: .notDirectory)
         try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let composite = try renderBitmap(pixelWidth: 1200, pixelHeight: 752, pointSize: canvasSize) { cg in
+        let composite = try renderBitmap(pixelWidth: 1200, pixelHeight: 800, pointSize: canvasSize) { cg in
             try drawPreviewComposite(cg: cg, size: canvasSize, appPath: args[1])
         }
         try composite.write(to: outURL)

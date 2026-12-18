@@ -79,69 +79,22 @@ private struct LiquidGlassSegmentedControl<Value: Hashable & Sendable>: View {
     }
 }
 
-/// 4x2 row-major Z-order checklist per 8-item page that scrolls horizontally with soft edge fade when more than 8 projects exist.
-private struct LinkedProjectsHorizontalChecklist: View {
+private struct LinkedProjectsChecklist: View {
     let tasks: [ContextTask]
     @Binding var selectedTaskIds: Set<String>
 
     @State private var hoveredTaskId: String?
 
-    private var pages: [[[ContextTask]]] {
-        stride(from: 0, to: tasks.count, by: 8).map { pageStart in
-            let pageSlice = Array(tasks[pageStart..<min(pageStart + 8, tasks.count)])
-            return stride(from: 0, to: pageSlice.count, by: 2).map { rowStart in
-                Array(pageSlice[rowStart..<min(rowStart + 2, pageSlice.count)])
-            }
-        }
-    }
-
-    private var needsHorizontalScroll: Bool {
-        tasks.count > 8
-    }
-
-    private var columnWidth: CGFloat {
-        needsHorizontalScroll ? 148 : 162
-    }
-
-    private var pageWidth: CGFloat {
-        columnWidth * 2 + (needsHorizontalScroll ? 10 : 12)
-    }
-
-    private var visibleRowCount: Int {
-        min(max(1, Int(ceil(Double(tasks.count) / 2.0))), 4)
-    }
-
-    private var fixedHeight: CGFloat {
-        CGFloat(visibleRowCount) * 28 + CGFloat(max(visibleRowCount - 1, 0)) * 5 + 4
-    }
-
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 14) {
-                ForEach(Array(pages.enumerated()), id: \.offset) { _, rows in
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, rowTasks in
-                            HStack(alignment: .top, spacing: needsHorizontalScroll ? 10 : 12) {
-                                ForEach(rowTasks) { task in
-                                    projectRow(task: task, width: columnWidth)
-                                }
-                            }
-                        }
-                    }
-                    .frame(width: pageWidth, alignment: .leading)
-                }
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 12), count: 2), spacing: 5) {
+            ForEach(tasks) { task in
+                projectRow(task: task)
             }
-            .padding(.trailing, needsHorizontalScroll ? 18 : 0)
-            .padding(.vertical, 2)
         }
-        .frame(height: fixedHeight)
-        .scrollIndicators(.hidden)
-        .scrollDisabled(!needsHorizontalScroll)
-        .scrollEdgeEffectStyle(.soft, for: .horizontal)
-        .scrollEdgeEffectHidden(!needsHorizontalScroll, for: .horizontal)
+        .padding(.vertical, 2)
     }
 
-    private func projectRow(task: ContextTask, width: CGFloat) -> some View {
+    private func projectRow(task: ContextTask) -> some View {
         let checked = selectedTaskIds.contains(task.id)
         let hovered = hoveredTaskId == task.id
 
@@ -178,7 +131,8 @@ private struct LinkedProjectsHorizontalChecklist: View {
                 )
             }
             .padding(.horizontal, 6)
-            .frame(width: width, height: 28, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 28)
             .background(
                 Color.primary.opacity(hovered ? 0.06 : 0),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -618,7 +572,7 @@ struct MaterialDetailPopoverView: View {
                         .padding(.horizontal, 4)
                 }
 
-                // 3. Notes + Divider + Z-order 4x2 circular glass project checklist
+                // 3. Notes + Divider + two-column project checklist
                 VStack(alignment: .leading, spacing: 10) {
                     Text(locale.text("备注"))
                         .font(.subheadline.weight(.semibold))
@@ -638,7 +592,7 @@ struct MaterialDetailPopoverView: View {
                         .foregroundStyle(.primary)
                         .padding(.horizontal, 4)
 
-                    LinkedProjectsHorizontalChecklist(
+                    LinkedProjectsChecklist(
                         tasks: activeTasks,
                         selectedTaskIds: $selectedTaskIds
                     )
@@ -754,7 +708,7 @@ struct MaterialDetailPopoverView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .overlay(alignment: .top) {
             headerBar
@@ -955,7 +909,7 @@ struct DecisionMemoryPopoverView: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .scrollDisabled(!overflows)
             .overlay(alignment: .top) {
                 decisionHeaderBar
@@ -1246,7 +1200,7 @@ struct MaterialsListPopoverView: View {
     @State private var lastMaterial: UnifiedMaterial?
     @State private var measuredAllHeight: CGFloat? = nil
     @State private var filteredContentHeight: CGFloat = 0
-    @State private var headerHeight: CGFloat = 122
+    @State private var headerHeight: CGFloat = 130
     @State private var detailHeight: CGFloat = 430
 
     private var activeDetailMaterial: UnifiedMaterial? {
@@ -1254,8 +1208,17 @@ struct MaterialsListPopoverView: View {
         return store.materialsByKey[key] ?? lastMaterial
     }
 
+    // Search takes focus as the popover opens. Use the same viewport before
+    // and after presentation, without animating intermediate row measurements.
+    static func searchHeight(for task: ContextTask?) -> CGFloat {
+        let rows = task?.nonSessionItems ?? []
+        let header: CGFloat = rows.contains { $0.status == "incorrect" || $0.status == "superseded" } ? 148 : 130
+        return min(468, header + max(166, 12 + CGFloat(rows.count) * 52))
+    }
+
     private func resolvedRootHeight(scopedCount: Int) -> CGFloat {
-        let minHeight = ceil(headerHeight + 132)
+        if focusSearch { return Self.searchHeight(for: currentTask) }
+        let minHeight = ceil(headerHeight + (state.materialFilter == .ai ? 166 : 132))
         guard scopedCount > 0 else { return minHeight }
         let fallback = headerHeight + 16 + CGFloat(scopedCount) * 52
         return min(max(ceil(measuredAllHeight ?? fallback), minHeight), 468)
@@ -1324,7 +1287,13 @@ struct MaterialsListPopoverView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 0) {
                     if items.isEmpty {
-                        EmptyPlaceholderView(systemImage: "questionmark.text.page", title: locale.text("没有匹配资料"))
+                        EmptyPlaceholderView(
+                            systemImage: "questionmark.text.page",
+                            title: locale.text("没有匹配资料"),
+                            subtitle: state.materialFilter == .ai
+                                ? locale.text("根据会话中的写入记录、文件时间和作者信息判断。接手的项目可能缺少早期记录，筛选结果可能不准确。")
+                                : ""
+                        )
                             .frame(maxWidth: .infinity, minHeight: emptyAreaHeight, maxHeight: emptyAreaHeight, alignment: .center)
                     } else {
                         LazyVStack(spacing: 4) {
@@ -1359,7 +1328,7 @@ struct MaterialsListPopoverView: View {
                         if h > headerHeight && abs(filteredContentHeight - total) >= 1.5 {
                             filteredContentHeight = total
                         }
-                        if isUnfilteredAll && !items.isEmpty && h > headerHeight + 20 {
+                        if !focusSearch && isUnfilteredAll && !items.isEmpty && h > headerHeight + 20 {
                             if abs((measuredAllHeight ?? 0) - total) >= 1.5 {
                                 measuredAllHeight = total
                             }
@@ -1375,7 +1344,7 @@ struct MaterialsListPopoverView: View {
                     measuredAllHeight = nil
                 }
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .scrollDisabled(!overflows)
             .overlay(alignment: .top) {
                 listHeaderBar
@@ -1669,7 +1638,7 @@ struct SharedProjectsPopoverView: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .scrollDisabled(!overflows)
             .overlay(alignment: .top) {
                 sharedHeaderBar
@@ -1778,7 +1747,7 @@ struct ProjectHistoryPopoverView: View {
     }
 
     private var currentDirectionLine: String? {
-        let mapGoal = task.map.summary
+        let mapGoal = task.currentSummary
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
@@ -1829,25 +1798,13 @@ struct ProjectHistoryPopoverView: View {
         return entries.sorted { $0.at > $1.at }
     }
 
-    private struct TimelineMilestoneItem: Identifiable {
-        let id: String
-        let dateLabel: String?
-        let text: String
-        let isLatest: Bool
-    }
-
-    private var resolvedTimelineItems: [TimelineMilestoneItem] {
+    private var resolvedTimelineItems: [ProjectMapPresentation.Milestone] {
         let parsed = (task.workspaceMap?.resolvedMilestones ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         if !parsed.isEmpty {
-            return Array(parsed.enumerated()).map { idx, line in
-                TimelineMilestoneItem(
-                    id: "parsed:\(idx):\(line.prefix(24))",
-                    dateLabel: nil,
-                    text: line,
-                    isLatest: idx == parsed.count - 1
-                )
+            return parsed.enumerated().map { index, line in
+                ProjectMapPresentation.Milestone(id: "parsed:\(index):\(line.prefix(24))", text: line)
             }
         }
 
@@ -1881,35 +1838,14 @@ struct ProjectHistoryPopoverView: View {
                 ))
             }
         }
-        return Array(raw.enumerated()).map { idx, item in
-            TimelineMilestoneItem(
-                id: "synth:\(idx)",
-                dateLabel: item.dateLabel,
-                text: item.text,
-                isLatest: idx == raw.count - 1
-            )
+        return raw.enumerated().map { index, item in
+            ProjectMapPresentation.Milestone(id: "synth:\(index)", date: item.dateLabel, text: item.text)
         }
-    }
-
-    private func stripLeadingListMarker(_ line: String) -> String {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let range = trimmed.range(of: #"^(?:\d+\s*[.)、]\s*|[-*•]\s+)"#, options: .regularExpression) {
-            let stripped = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty { return stripped }
-        }
-        return trimmed
-    }
-
-    private var nextStepLines: [String] {
-        (task.workspaceMap?.nextSteps ?? "")
-            .split(whereSeparator: \.isNewline)
-            .map { stripLeadingListMarker(String($0)) }
-            .filter { !$0.isEmpty }
     }
 
     var body: some View {
         let shifts = directionShifts
-        let steps = nextStepLines
+        let steps = ProjectMapPresentation.steps(task.workspaceMap?.nextSteps ?? "")
         let milestones = resolvedTimelineItems
         let rootTargetHeight: CGFloat = min(max(ceil(rootHeight), 210), 440)
         let activeHeight = selectedMaterialKey != nil ? detailHeight : rootTargetHeight
@@ -1922,7 +1858,7 @@ struct ProjectHistoryPopoverView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             Text(locale.text("目标变更"))
-                                .font(.caption.weight(.semibold))
+                                .font(.callout.weight(.semibold))
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 4)
                             if shifts.isEmpty {
@@ -1949,77 +1885,45 @@ struct ProjectHistoryPopoverView: View {
                     MenuBarHairlineDivider()
                         .padding(.horizontal, 4)
 
-                    // 2. Project Timeline / Milestones
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Text(locale.text("项目历程"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-
-                        VStack(alignment: .leading, spacing: 0) {
-                            ForEach(Array(milestones.enumerated()), id: \.element.id) { idx, item in
-                                HStack(alignment: .top, spacing: 9) {
-                                    VStack(spacing: 0) {
-                                        Circle()
-                                            .fill(item.isLatest ? Color.accentColor : Color.primary.opacity(0.38))
-                                            .frame(width: 6.5, height: 6.5)
-                                            .padding(.top, 5)
-                                        if idx < milestones.count - 1 {
-                                            Rectangle()
-                                                .fill(Color.primary.opacity(0.16))
-                                                .frame(width: 1)
-                                                .frame(minHeight: 14, maxHeight: .infinity)
-                                        }
-                                    }
-                                    .frame(width: 10)
-
-                                    VStack(alignment: .leading, spacing: 1.5) {
-                                        if let dateLabel = item.dateLabel, !dateLabel.isEmpty {
-                                            Text(verbatim: dateLabel)
-                                                .font(.caption2.monospacedDigit())
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Text(verbatim: item.text)
-                                            .font(.footnote)
-                                            .foregroundStyle(.primary)
-                                            .lineSpacing(2)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    .padding(.bottom, idx < milestones.count - 1 ? 9 : 0)
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
+                            .font(.callout.weight(.semibold))
+                        ProjectTimelineView(milestones: milestones)
                     }
                     .padding(.horizontal, 4)
 
                     MenuBarHairlineDivider()
                         .padding(.horizontal, 4)
 
-                    // 3. Next Steps
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 10) {
                         Text(locale.text("下一步"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
+                            .font(.callout.weight(.semibold))
 
                         if steps.isEmpty {
                             Text(locale.text("暂未记录下一步动作"))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         } else {
-                            VStack(alignment: .leading, spacing: 5) {
-                                ForEach(Array(steps.enumerated()), id: \.offset) { idx, line in
-                                    HStack(alignment: .top, spacing: 6) {
-                                        Text(verbatim: "\(idx + 1).")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.primary)
-                                            .padding(.top, 1.5)
-                                        Text(verbatim: line)
-                                            .font(.callout)
-                                            .foregroundStyle(.primary)
-                                            .lineSpacing(2.5)
-                                            .fixedSize(horizontal: false, vertical: true)
+                            ForEach(steps.enumerated(), id: \.offset) { index, step in
+                                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                                    Group {
+                                        if step.completed {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .foregroundStyle(Color.accentColor)
+                                        } else {
+                                            Text(verbatim: "\(index + 1).")
+                                                .font(.footnote.monospacedDigit())
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
+                                    .frame(width: 14)
+                                    Text(verbatim: step.text)
+                                        .font(.callout)
+                                        .foregroundStyle(step.completed ? .secondary : .primary)
+                                        .lineSpacing(2.5)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
+                                .accessibilityElement(children: .combine)
                             }
                         }
                     }
@@ -2044,7 +1948,7 @@ struct ProjectHistoryPopoverView: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .scrollDisabled(!overflows)
             .overlay(alignment: .top) {
                 headerBar
@@ -2200,9 +2104,9 @@ struct RecentCollaborationPopoverView: View {
     @State private var headerHeight: CGFloat = 48
 
     private func displayClientName(_ raw: String) -> String {
-        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = ActivityEvent.clientKey(raw)
         switch clean {
-        case "", "ctx", "终端": return locale.text("终端")
+        case "终端": return locale.text("终端")
         case "Desktop": return locale.text("桌面端")
         default: return clean
         }
@@ -2220,9 +2124,18 @@ struct RecentCollaborationPopoverView: View {
         return result
     }
 
-    private var displayedActivities: [ActivityEvent] {
-        guard let selectedClient else { return store.recentActivities }
-        return store.recentActivities.filter { displayClientName($0.client) == selectedClient }
+    private var displayedActivities: [CollaborationGroup] {
+        let filtered = store.recentActivities.filter { selectedClient == nil || displayClientName($0.client) == selectedClient }
+        return Array(CollaborationGroup.grouped(filtered).prefix(15))
+    }
+
+    private func actionCounts(_ group: CollaborationGroup) -> String {
+        let actions = group.events.map { plainActionLabel(for: $0.command) }
+        var seen: Set<String> = []
+        return actions.filter { seen.insert($0).inserted }.map { label in
+            let count = actions.count { $0 == label }
+            return count > 1 ? "\(label) ×\(count)" : label
+        }.joined(separator: " · ")
     }
 
     private func plainActionLabel(for command: String) -> String {
@@ -2254,7 +2167,8 @@ struct RecentCollaborationPopoverView: View {
                     .frame(maxWidth: .infinity, minHeight: max(120, 210 - headerReserve - 18), alignment: .center)
                 } else {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, ev in
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, group in
+                            let ev = group.latest
                             if idx > 0 {
                                 Divider()
                                     .opacity(0.24)
@@ -2267,7 +2181,9 @@ struct RecentCollaborationPopoverView: View {
                                         .font(.footnote.weight(.semibold))
                                         .foregroundStyle(.primary)
 
-                                    Text(verbatim: plainActionLabel(for: ev.command))
+                                    Text(verbatim: group.events.count == 1
+                                         ? plainActionLabel(for: ev.command)
+                                         : String(format: locale.text("%lld 次操作"), group.events.count))
                                         .font(.footnote.weight(.medium))
                                         .foregroundStyle(.primary)
                                         .padding(.horizontal, 7)
@@ -2281,16 +2197,30 @@ struct RecentCollaborationPopoverView: View {
                                         .foregroundStyle(.primary)
                                 }
 
-                                Text(verbatim: locale.localizeActivitySummary(ev.summary))
-                                    .font(.callout)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
+                                if group.events.count > 1 {
+                                    DisclosureGroup {
+                                        ForEach(group.events) { event in
+                                            Text(verbatim: locale.localizeActivitySummary(event.summary))
+                                                .font(.footnote)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .padding(.vertical, 2)
+                                        }
+                                    } label: {
+                                        Text(verbatim: actionCounts(group))
+                                            .font(.callout)
+                                    }
+                                } else {
+                                    Text(verbatim: locale.localizeActivitySummary(ev.summary))
+                                        .font(.callout)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+                                }
 
                                 HStack(spacing: 5) {
                                     Image(systemName: AppSymbols.folder)
                                         .font(.caption)
                                         .foregroundStyle(.primary)
-                                    Text(verbatim: ev.taskTitle.isEmpty ? locale.text("全局") : ev.taskTitle)
+                                    Text(verbatim: group.projectTitle.isEmpty ? locale.text("全局") : group.projectTitle)
                                         .font(.footnote)
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
@@ -2323,7 +2253,7 @@ struct RecentCollaborationPopoverView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .overlay(alignment: .top) {
             headerTitle
@@ -2680,7 +2610,7 @@ struct NewProjectPopoverView: View {
             let clean = ws.workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty, !state.isDiscoveredWorkspaceIgnored(clean) else { return false }
             let std = URL(filePath: clean).standardizedFileURL.path
-            return !existing.contains(std)
+            return !existing.contains(std) || store.failedImportPaths.contains(ws.workspacePath)
         }
     }
 
@@ -2781,7 +2711,7 @@ struct NewProjectPopoverView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .overlay(alignment: .top) {
             headerBar
@@ -3092,6 +3022,14 @@ struct NewProjectPopoverView: View {
                     shockwaveOrigin: suppressDefaultShockwave ? nil : CGPoint(x: 0.24, y: 0.08)
                 )
                 submitting = false
+                let failed = store.failedImportPaths
+                if !failed.isEmpty {
+                    selectedWorkspacePaths.formIntersection(failed)
+                    if !failed.contains(workspacePath) { workspacePath = "" }
+                    errorHint = String(format: locale.text("已完成 %lld/%lld，%lld 个项目未完成"),
+                                       created.count, created.count + failed.count, failed.count)
+                    return
+                }
                 if let first = created.first {
                     withAnimation(.spring(duration: 0.20, bounce: 0.15)) {
                         committed = true
@@ -3435,7 +3373,7 @@ struct ProjectsListPopoverView: View {
                     }
                 }
             }
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .scrollDisabled(!overflows)
             .overlay(alignment: .top) {
                 drawerHeaderBar
@@ -3543,10 +3481,10 @@ struct ProjectsListPopoverView: View {
                 state.presentPopover(nil)
             },
             onTogglePin: {
-                let targetPin = !task.isPinned
-                Task {
-                    await store.setTaskPinned(taskId: task.id, pinned: targetPin)
-                    state.showToast(locale.text(targetPin ? "已置顶项目" : "已取消置顶"))
+                let session = state.toastSession
+                store.toggleTaskPin(taskId: task.id) { pinned, saved in
+                    guard state.toastSession == session else { return }
+                    state.showToast(locale.text(saved ? (pinned ? "已置顶项目" : "已取消置顶") : "更改置顶状态失败"))
                 }
             },
             onDelete: {
@@ -3631,7 +3569,7 @@ struct GoalContextHoverPopoverView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .frame(
             width: 320,
@@ -3680,14 +3618,15 @@ struct WorkspaceHealthPopoverView: View {
             outdatedCount: task.nonSessionItems.count { $0.status == "superseded" },
             incorrectCount: task.nonSessionItems.count { $0.status == "incorrect" },
             hasProjectMap: !(task.workspaceMap?.projectMapPath.isEmpty ?? true),
-            hasGoal: !task.map.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            projectMapOversized: false,
+            hasGoal: !task.currentSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             activeMemoryCount: task.activeMemoryCount,
             ctxCallCount: 0
         )
     }
 
     private var needsAgentOrganization: Bool {
-        !health.hasProjectMap || !health.hasGoal
+        !health.hasProjectMap || !health.hasGoal || health.projectMapOversized == true
     }
 
     private var activeHeight: CGFloat {
@@ -3695,6 +3634,9 @@ struct WorkspaceHealthPopoverView: View {
     }
 
     private var healthSummaryLine: String {
+        if health.projectMapOversized == true {
+            return locale.text("项目地图超过 150 行。整理时会将详细历程与长期理念分开归档，并保留原文链接。")
+        }
         if needsAgentOrganization {
             return locale.text("目录索引已就绪，但尚无项目地图；将整理提示词交给你的 Agent 即可自动生成项目目标与关键判断。")
         }
@@ -3749,10 +3691,12 @@ struct WorkspaceHealthPopoverView: View {
                     )
 
                     diagnosticRow(
-                        ok: health.hasProjectMap && health.hasGoal,
+                        ok: !needsAgentOrganization,
                         warning: health.hasProjectMap || health.hasGoal,
                         title: locale.text("项目地图与目标"),
-                        detail: locale.text((health.hasProjectMap && health.hasGoal) ? "已解析项目地图与目标" : "尚未建立项目地图，需由 Agent 整理生成")
+                        detail: health.projectMapOversized == true
+                            ? locale.text("项目地图过长，建议整理")
+                            : locale.text((health.hasProjectMap && health.hasGoal) ? "已解析项目地图与目标" : "尚未建立项目地图，需由 Agent 整理生成")
                     )
 
                     diagnosticRow(
@@ -3905,7 +3849,7 @@ struct WorkspaceHealthPopoverView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .overlay(alignment: .top) {
             headerBar

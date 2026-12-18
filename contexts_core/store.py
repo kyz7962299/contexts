@@ -1,6 +1,7 @@
 """Atomic JSON state, pure read-only reference tracking, pastes/transcripts, and SQLite FTS5 search."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -142,7 +143,8 @@ def record_activity(
     elif scope == "global" and not resolved_title:
         resolved_title = "未关联"
 
-    resolved_client = client or detect_client_name()
+    run_id = os.environ.get("CONTEXTS_ORGANIZE_RUN_ID", "")
+    resolved_client = client or os.environ.get("CONTEXTS_ORGANIZE_CLIENT") or detect_client_name()
     entry = {
         "id": new_id("act"),
         "at": now_iso(),
@@ -155,6 +157,7 @@ def record_activity(
         "item_title": item_title,
         "hit_count": int(hit_count),
         "client": resolved_client,
+        **({"run_id": run_id} if run_id else {}),
     }
     act_path = home / "activity.jsonl"
     lock_path = home / "activity.lock"
@@ -292,14 +295,42 @@ def index_item_text(home: Path, scope_id: str, item: dict, extracted: dict | Non
         _insert_indexed_item(conn, scope_id, item, info)
 
 
+INDEX_BODY_LIMIT = 500_000
+
+
 def _insert_indexed_item(conn: sqlite3.Connection, scope_id: str, item: dict, info: dict) -> None:
-    body = str(info.get("verbatim_text") or "")
+    body = str(info.get("verbatim_text") or "")[:INDEX_BODY_LIMIT]
     title = str(item.get("title") or "")
     if info.get("exists", True) and (title or body):
         conn.execute(
             "INSERT INTO fts_docs (scope_id, item_id, title, body) VALUES (?, ?, ?, ?)",
-            (scope_id, item["id"], title, body[:500_000]),
+            (scope_id, item["id"], title, body),
         )
+
+
+def refresh_collected_items(home: Path, scope: str, items: list[dict], extracted: dict[str, dict]) -> None:
+    """Reuse quote verification's source reads. Only replace changed FTS rows in this scope."""
+    pending = {it["id"]: it for it in items if it["id"] in extracted}
+    if not pending:
+        return
+    for iid, item in pending.items():
+        item["preview"] = extracted[iid].get("preview", "")
+    with closing(_fts_connect(home)) as conn, conn:
+        stale = []
+        for rowid, iid, title, body in conn.execute(
+            "SELECT rowid, item_id, title, body FROM fts_docs WHERE scope_id = ?", (scope,)
+        ):
+            if iid not in pending:
+                continue
+            info = extracted[iid]
+            if info["exists"] and str(pending[iid].get("title") or "") == title and info["verbatim_text"] == body:
+                del pending[iid]
+            else:
+                stale.append((rowid,))
+        if stale:
+            conn.executemany("DELETE FROM fts_docs WHERE rowid = ?", stale)
+        for iid, item in pending.items():
+            _insert_indexed_item(conn, scope, item, extracted[iid])
 
 
 def rebuild_search_index(home: Path, state: dict) -> None:
@@ -444,7 +475,7 @@ def _default_revisions(item: dict, task_ids: list[str]) -> list[dict]:
     return revs
 
 
-def _hydrate_item(item: dict, *, task_ids_by_key: dict[str, list[str]] | None = None) -> dict:
+def item_with_availability(item: dict) -> dict:
     hydrated = dict(item)
     kind = hydrated.get("kind", "document")
     path_str = str(hydrated.get("path") or "")
@@ -464,7 +495,12 @@ def _hydrate_item(item: dict, *, task_ids_by_key: dict[str, list[str]] | None = 
             hydrated["transcript_path"] = str(t_path)
     else:
         hydrated["has_transcript"] = bool(hydrated.get("has_transcript", False))
+    return hydrated
 
+
+def _hydrate_item(item: dict, *, task_ids_by_key: dict[str, list[str]] | None = None) -> dict:
+    hydrated = item_with_availability(item)
+    path = Path(hydrated["path"]).expanduser() if hydrated.get("path") else None
     ck = canonical_key_for_item(hydrated)
     linked_ids = list((task_ids_by_key or {}).get(ck, []))
     hydrated["canonical_key"] = ck
@@ -491,12 +527,19 @@ def _hydrate_item(item: dict, *, task_ids_by_key: dict[str, list[str]] | None = 
     return hydrated
 
 
-def build_snapshot(home: Path) -> dict:
-    state = load_state(home)
-    settings = state["settings"]
+def task_collect_modes(settings: dict, task: dict) -> tuple[str, str]:
     default_mode = settings.get("default_collect_mode", "manual")
     if default_mode not in ("auto", "manual"):
         default_mode = "manual"
+    mode = task.get("collect_mode", "inherit")
+    if mode not in ("inherit", "auto", "manual"):
+        mode = "inherit"
+    return mode, default_mode if mode == "inherit" else mode
+
+
+def build_snapshot(home: Path, *, refresh_map_indexes: bool = False) -> dict:
+    state = load_state(home)
+    settings = state["settings"]
     if settings.get("auto_organize_mode") not in ("on_session", "scheduled"):
         settings["auto_organize_mode"] = "on_session"
     if settings.get("auto_organize_interval_hours") not in (6, 24, 168):
@@ -526,15 +569,19 @@ def build_snapshot(home: Path) -> dict:
             it["author_origin"] = workspace_index.classify_material_origin(it, session_signals=sess_signals)
         t_copy["items"] = items_out
         t_copy["pinned"] = bool(t_copy.get("pinned", False))
-        t_mode = t_copy.get("collect_mode", "inherit")
-        if t_mode not in ("inherit", "auto", "manual"):
-            t_mode = "inherit"
-        t_copy["collect_mode"] = t_mode
-        t_copy["effective_collect_mode"] = default_mode if t_mode == "inherit" else t_mode
+        t_copy["collect_mode"], t_copy["effective_collect_mode"] = task_collect_modes(settings, task)
         t_copy["missing_count"] = sum(1 for it in items_out if not it.get("exists", True))
         t_copy["active_memory_count"] = sum(1 for m in t_copy.get("memories", []) if m.get("status", "active") == "active")
         ws_map = map_parser.build_workspace_map(home, t_copy)
         t_copy["workspace_map"] = ws_map
+        if refresh_map_indexes and not task.get("archived") and ws_map["project_map_path"] and task.get("workspace_path"):
+            ws_path = Path(task["workspace_path"]).expanduser()
+            index = ws_path / ".contexts" / "INDEX.md"
+            try:
+                if index.is_file() and Path(ws_map["project_map_path"]).stat().st_mtime_ns > index.stat().st_mtime_ns:
+                    workspace_index.rebuild_agent_vault(ws_path, task, ws_map, demo_root=demo.workspace_root(home))
+            except OSError:
+                pass
         t_copy["session_runs"] = session_analytics.compute_session_runs(
             home,
             t_copy,
@@ -563,7 +610,7 @@ def build_snapshot(home: Path) -> dict:
         "global_stream": hydrated_global_stream,
         "global_missing_count": sum(1 for it in hydrated_global_stream if not it.get("exists", True)),
         "global_dirty_since_collect": bool(state.get("global_dirty_since_collect", False)),
-        "recent_activities": load_recent_activities(home, limit=15),
+        "recent_activities": load_recent_activities(home, limit=150),
         "tasks": tasks_out,
     }
 
@@ -593,7 +640,28 @@ def _refresh_existing_vaults(home: Path, task_ids: set[str] | None = None) -> No
             workspace_index.rebuild_agent_vault(ws_path, task, ws_map, demo_root=demo_root)
 
 
-def sync_workspace_index(home: Path, task_id: str, *, refresh_existing: bool = False) -> dict:
+def _scanned_bundle_items(task: dict, root: Path) -> set[str]:
+    """Only prune proven automatic links. Legacy CLI imports have no source marker."""
+    linked = {a.get("item_id") for a in task.get("map", {}).get("anchors", [])}
+    linked.update((m.get("source_anchor") or {}).get("item_id") for m in task.get("memories", []))
+    removed = set()
+    for item in task.get("items", []):
+        if item.get("added_via") != "workspace_scan" or item["id"] in linked:
+            continue
+        if item.get("status") != "active" or any(item.get(k) for k in ("starred", "note", "locator_tag", "transcript_path", "revisions")):
+            continue
+        path = Path(item.get("path") or "")
+        if item.get("kind") not in ("document", "audio") or not path.is_relative_to(root) or item.get("title") != path.name:
+            continue
+        if any(workspace_index.is_bundle_directory(p) for p in path.relative_to(root).parents):
+            removed.add(item["id"])
+    return removed
+
+
+def sync_workspace_index(
+    home: Path, task_id: str, *, refresh_existing: bool = False,
+    on_index: Callable[[], None] | None = None, report_errors: bool = False,
+) -> dict:
     """Scan a project workspace for readable context docs and rebuild `<ws>/.contexts/`."""
     state = load_state(home)
     kind, task = find_scope(state, task_id)
@@ -607,12 +675,17 @@ def sync_workspace_index(home: Path, task_id: str, *, refresh_existing: bool = F
         return empty
 
     docs = workspace_index.discover_workspace_documents(ws_path, max_depth=4, limit=80, demo_root=demo_root)
-    added = add_path_items(home, task_id, [str(p) for p in docs], respect_erased_blocklist=True)
+    if on_index:
+        on_index()
+    added = add_path_items(home, task_id, [str(p) for p in docs], added_via="workspace_scan",
+                           report_errors=report_errors)
 
     updated_previews: dict[str, str] = {}
+    root = ws_path.resolve()
+    stale = _scanned_bundle_items(task, root)
     if refresh_existing:
         for item in task.get("items", []):
-            if item.get("kind") == "paste":
+            if item.get("kind") == "paste" or item["id"] in stale:
                 continue
             info = denoiser.extract_for_index_and_collect(item)
             index_item_text(home, task_id, item, info)
@@ -623,6 +696,14 @@ def sync_workspace_index(home: Path, task_id: str, *, refresh_existing: bool = F
         _, latest_task = find_scope(latest, task_id)
         if latest_task is None:
             return {"added_count": len(added), "vault": empty["vault"]}
+        if stale:
+            stale &= _scanned_bundle_items(latest_task, root)
+            latest_task["items"] = [it for it in latest_task["items"] if it["id"] not in stale]
+            with closing(_fts_connect(home)) as conn, conn:
+                conn.executemany(
+                    "DELETE FROM fts_docs WHERE scope_id = ? AND item_id = ?",
+                    ((task_id, item_id) for item_id in stale),
+                )
         for item in latest_task.get("items", []):
             if item["id"] in updated_previews:
                 item["preview"] = updated_previews[item["id"]]
@@ -695,6 +776,7 @@ def update_task(home: Path, task_id: str, payload: dict) -> dict:
             touched = True
         if "pinned" in payload and isinstance(payload["pinned"], bool):
             task["pinned"] = payload["pinned"]
+            task["pin_revision"] = task.get("pin_revision", 0) + 1
         if touched:
             task["updated_at"] = now_iso()
         save_state(home, state)
@@ -739,7 +821,9 @@ def add_path_items(
     title_overrides: dict[str, str] | None = None,
     respect_erased_blocklist: bool = True,
     added_via: str = "",
+    report_errors: bool = False,
 ) -> list[dict]:
+    first_error = None
     added: list[dict] = []
     overrides = title_overrides or {}
     to_index: list[tuple[dict, dict]] = []
@@ -799,7 +883,8 @@ def add_path_items(
                 items.insert(0, item)
                 added.append(item)
                 to_index.append((item, extracted))
-            except Exception:
+            except Exception as exc:
+                first_error = first_error or exc
                 continue
 
         if added:
@@ -810,8 +895,11 @@ def add_path_items(
     for item, extracted in to_index:
         try:
             index_item_text(home, scope, item, extracted)
-        except Exception:
+        except Exception as exc:
+            first_error = first_error or exc
             continue
+    if report_errors and first_error is not None:
+        raise first_error
     if added and scope != "global":
         try:
             _refresh_existing_vaults(home, {scope})
@@ -1507,40 +1595,76 @@ def update_settings(home: Path, payload: dict) -> dict:
         return settings
 
 
-def complete_onboarding(home: Path, payload: dict) -> dict:
+def complete_onboarding(
+    home: Path, payload: dict, *, progress: Callable[[dict], None] | None = None,
+    reuse_existing: bool = True,
+) -> dict:
     default_mode = payload.get("default_collect_mode", "manual")
     if default_mode not in ("auto", "manual"):
         default_mode = "manual"
+    workspaces = payload.get("workspaces", [])
+    if not isinstance(workspaces, list):
+        workspaces = []
+
+    completed: list[dict] = []
+    new_task_ids: list[str] = []
+    failures: list[dict] = []
+    warnings: list[dict] = []
+    for index, ws in enumerate(workspaces):
+        stage = "create"
+
+        def advance(next_stage: str) -> None:
+            nonlocal stage
+            stage = next_stage
+            if progress:
+                progress({"index": index, "completed": len(completed), "stage": stage})
+
+        try:
+            advance("create")
+            title = str(ws.get("title") or "").strip()
+            path = str(ws.get("workspace_path") or "").strip()
+            sessions = [p for p in ws.get("session_paths", []) if isinstance(p, str) and p.strip()]
+            if not title and not sessions and not path:
+                raise ValueError("Empty workspace")
+            # A retry may follow a failed FTS write after references were already saved.
+            # Reuse that project's ID and rebuild its existing rows as well as new ones.
+            existing = None
+            if path and reuse_existing:
+                root = Path(path).expanduser().resolve()
+                existing = next((t for t in load_state(home)["tasks"]
+                                 if not t.get("archived") and t.get("workspace_path")
+                                 and Path(t["workspace_path"]).expanduser().resolve() == root), None)
+            if existing is None:
+                task = create_task(home, title=title or Path(path).name or "Workspace", workspace_path=path)
+                # Demo language switches must also roll back projects that fail after creation.
+                new_task_ids.append(task["id"])
+            else:
+                task = existing
+            if sessions:
+                advance("sessions")
+                # Session discovery may predate a log rotation. Keep the rest of the project usable.
+                missing = sum(not Path(p).expanduser().exists() for p in sessions)
+                if missing:
+                    warnings.append({"index": index, "stage": stage, "error": "FileNotFoundError", "count": missing})
+                add_path_items(home, task["id"], sessions, report_errors=True)
+            if path:
+                advance("scan")
+                sync = sync_workspace_index(home, task["id"], refresh_existing=existing is not None,
+                                            on_index=lambda: advance("index"), report_errors=True)
+                if not sync["vault"]["vault_ready"]:
+                    raise OSError("Workspace index unavailable")
+            _, latest = find_scope(load_state(home), task["id"])
+            completed.append(latest)
+        except Exception as exc:
+            failures.append({"index": index, "stage": stage, "error": type(exc).__name__})
+
     with state_lock(home):
         state = load_state(home)
-        state["onboarding_completed"] = True
+        if not failures:
+            state["onboarding_completed"] = True
         state["settings"]["default_collect_mode"] = default_mode
         save_state(home, state)
-
-    created_tasks: list[dict] = []
-    # payload.workspaces: [{"title": str, "workspace_path": str, "session_paths": [str]}]
-    for ws in payload.get("workspaces", []) if isinstance(payload.get("workspaces"), list) else []:
-        if not isinstance(ws, dict):
-            continue
-        title = str(ws.get("title") or "").strip()
-        ws_path = str(ws.get("workspace_path") or "").strip()
-        session_paths = [str(p) for p in ws.get("session_paths", []) if isinstance(p, str) and p.strip()]
-        if not title and not session_paths:
-            continue
-        task = create_task(home, title=title or Path(ws_path).name or "Workspace", workspace_path=ws_path, auto_index=False)
-        if session_paths:
-            try:
-                add_path_items(home, task["id"], session_paths)
-            except Exception:
-                pass
-        try:
-            sync_workspace_index(home, task["id"])
-        except Exception:
-            pass
-        latest_state = load_state(home)
-        _, latest_task = find_scope(latest_state, task["id"])
-        created_tasks.append(latest_task or task)
-    return {"created_tasks": created_tasks}
+    return {"created_tasks": completed, "new_task_ids": new_task_ids, "failures": failures, "warnings": warnings}
 
 
 def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
@@ -1678,7 +1802,7 @@ def factory_reset(home: Path) -> None:
                                 child.unlink()
                         except OSError:
                             pass
-        for fname in ("index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "state.json", "session_cache.json", "map_cache.json", "activity.jsonl", "activity.lock"):
+        for fname in ("onboarding-timings.json", "index.sqlite", "index.sqlite-wal", "index.sqlite-shm", "state.json", "session_cache.json", "map_cache.json", "activity.jsonl", "activity.lock"):
             fpath = home / fname
             if fpath.exists() and _is_within(fpath, home):
                 try:

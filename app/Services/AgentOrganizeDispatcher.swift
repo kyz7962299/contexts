@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 enum OrganizeAgentChoice: String, CaseIterable, Identifiable, Sendable {
     case auto
@@ -208,28 +209,22 @@ enum OrganizeDispatchResult: Sendable {
     case failed(clientName: String, kind: OrganizeFailureKind, reason: String, prompt: String)
 }
 
-private final class AtomicFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value = false
+/// agy emits tool and model events on stdout. Other CLIs retain their fixed timeout.
+final class OrganizeDeadline: Sendable {
+    private let idle: Duration
+    private let limit: ContinuousClock.Instant
+    private let deadline: Mutex<ContinuousClock.Instant>
 
-    func set() {
-        lock.lock()
-        _value = true
-        lock.unlock()
+    init(start: ContinuousClock.Instant = .now, idle: Duration = .seconds(180), maximum: Duration = .seconds(900)) {
+        self.idle = idle
+        limit = start + maximum
+        deadline = Mutex(start + idle)
     }
 
-    var isSet: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _value
-    }
-}
+    var next: ContinuousClock.Instant { deadline.withLock { $0 } }
 
-private final class UncheckedProcessBox: @unchecked Sendable {
-    let process: Process
-
-    init(_ process: Process) {
-        self.process = process
+    func receivedProgress(at time: ContinuousClock.Instant = .now) {
+        deadline.withLock { $0 = min(time + idle, limit) }
     }
 }
 
@@ -277,7 +272,7 @@ enum AgentOrganizeDispatcher: Sendable {
 
     static func organizePrompt(workspacePath: String, locale: Locale = .current) -> String {
         String(
-            format: locale.text("请先运行 ctxs show --cwd \"%@\" 并查看 .contexts/INDEX.md，按「分工不重样、结论先行」整理项目地图写入 PROJECT_MAP.md 并通过 ctxs collect 同步：\n1. map_summary 第 1 行只写一句核心目标（做什么、交付什么；严禁堆砌文件数量、结论复述或下一步）；如有关键约束或阻塞，换行附 1-2 句短说明，否则留空；\n2. add_memories 只保留 3-5 条最关键的取舍、红线与已定判断（结论前置、禁加「研究判断：」等前缀、不要与 map_summary 重复）；\n3. PROJECT_MAP.md 仅保留四段：## 项目目标、## 关键判断与取舍、## 项目历程（3-5 条简短里程碑）、## 下一步（1-3 条 `- ` 列表项，勿带 `1.` 序号）。"),
+            format: locale.text("请在工作区 %@ 整理上下文。先合并执行 ctxs show --cwd \"$PWD\" 和读取 .contexts/INDEX.md、现有 PROJECT_MAP.md。以最新目标和已确认的判断为准。仅在关键依据缺失时定向检索、分段读取，避免遍历全部资料和会话。\n1. 增量更新 PROJECT_MAP.md，保留手改内容，控制在 150 行以内。保留项目目标、关键判断与取舍、项目历程（3–5 条里程碑）和下一步（1–3 条短列表）。超限时先把详细历程、长期理念分别追加到已有归档或 product/HISTORY.md、product/PHILOSOPHY.md，去重并核对原文已保留，再将对应段落精简为摘要和链接。\n2. 通过 ctxs collect <show 返回的任务 ID> 从标准输入提交 JSON。map_summary 首行仅写一句核心交付目标，必要时另附 1–2 行约束。add_memories 仅补充有原文依据且不重复的关键取舍，合计保留 3–5 条，证据不足可少写。核对写入结果后结束。"),
             workspacePath
         )
     }
@@ -408,11 +403,14 @@ enum AgentOrganizeDispatcher: Sendable {
 
             var env = ProcessInfo.processInfo.environment
             let existingPath = env["PATH"] ?? ""
-            let mergedDirs = searchDirs.map { $0.path(percentEncoded: false) } + (existingPath.isEmpty ? [] : [existingPath])
+            let bundledCLI = WorkspaceConfiguration.load()?.workspaceURL.appending(path: "bin")
+            let mergedDirs = ([bundledCLI].compactMap { $0 } + searchDirs).map { $0.path(percentEncoded: false) } + (existingPath.isEmpty ? [] : [existingPath])
             env["PATH"] = mergedDirs.joined(separator: ":")
             if !resolvedHome.isEmpty {
                 env["CONTEXTS_HOME"] = resolvedHome
             }
+            env["CONTEXTS_ORGANIZE_RUN_ID"] = UUID().uuidString
+            env["CONTEXTS_ORGANIZE_CLIENT"] = target.clientName
             process.environment = env
 
             let outPipe = Pipe()
@@ -421,36 +419,9 @@ enum AgentOrganizeDispatcher: Sendable {
             process.standardOutput = outPipe
             process.standardError = errPipe
 
-            let box = UncheckedProcessBox(process)
-            let watchdogQueue = DispatchQueue(label: "local.contexts.agent.organize.watchdog")
-            let timedOutFlag = AtomicFlag()
-
-            let forceKillWork = DispatchWorkItem {
-                if box.process.isRunning {
-                    kill(box.process.processIdentifier, SIGKILL)
-                }
-            }
-            let timeoutWork = DispatchWorkItem {
-                if box.process.isRunning {
-                    timedOutFlag.set()
-                    box.process.terminate()
-                    watchdogQueue.asyncAfter(deadline: .now() + 2, execute: forceKillWork)
-                }
-            }
-
-            async let readOut = Task.detached(priority: .userInitiated) {
-                outPipe.fileHandleForReading.readDataToEndOfFile()
-            }.value
-            async let readErr = Task.detached(priority: .userInitiated) {
-                errPipe.fileHandleForReading.readDataToEndOfFile()
-            }.value
-
             do {
                 try process.run()
             } catch {
-                try? outPipe.fileHandleForReading.close()
-                try? errPipe.fileHandleForReading.close()
-                _ = await (readOut, readErr)
                 return OrganizeDispatchResult.failed(
                     clientName: target.clientName,
                     kind: .other,
@@ -459,12 +430,29 @@ enum AgentOrganizeDispatcher: Sendable {
                 )
             }
 
-            watchdogQueue.asyncAfter(deadline: .now() + 180, execute: timeoutWork)
-
+            let deadline = OrganizeDeadline()
+            let watchdog = Task.detached { () -> Bool in
+                while !Task.isCancelled {
+                    do {
+                        try await Task.sleep(until: deadline.next, clock: .continuous)
+                    } catch {
+                        return false
+                    }
+                    guard process.isRunning else { return false }
+                    if ContinuousClock.now < deadline.next { continue }
+                    process.terminate()
+                    try? await Task.sleep(for: .seconds(2))
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                    return true
+                }
+                return false
+            }
+            async let readOut = drain(outPipe, process: process, progress: target.choice == .antigravity ? deadline : nil)
+            async let readErr = drain(errPipe, process: process)
             let (outData, errData) = await (readOut, readErr)
             process.waitUntilExit()
-            timeoutWork.cancel()
-            forceKillWork.cancel()
+            watchdog.cancel()
+            let timedOut = await watchdog.value
 
             let outStr = String(data: outData, encoding: .utf8)?
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -492,11 +480,11 @@ enum AgentOrganizeDispatcher: Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let combined = [errStr, outStr].filter { !$0.isEmpty }.joined(separator: "\n")
 
-            if !timedOutFlag.isSet && process.terminationStatus == 0 {
+            if !timedOut && process.terminationStatus == 0 {
                 return OrganizeDispatchResult.succeeded(clientName: target.clientName)
             }
 
-            let failureKind = classifyFailure(output: combined, timedOut: timedOutFlag.isSet)
+            let failureKind = classifyFailure(output: combined, timedOut: timedOut)
             let reason = combined.isEmpty ? "exit \(process.terminationStatus)" : combined
             return OrganizeDispatchResult.failed(
                 clientName: target.clientName,
@@ -505,6 +493,29 @@ enum AgentOrganizeDispatcher: Sendable {
                 prompt: prompt
             )
         }.value
+    }
+
+    /// A tool can inherit the CLI's pipe and keep it open after the CLI exits.
+    /// Drain buffered output, but never wait for that tool to close the descriptor.
+    static func drain(_ pipe: Pipe, process: Process, progress: OrganizeDeadline? = nil) -> Data {
+        let handle = pipe.fileHandleForReading
+        var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        var data = Data()
+        while true {
+            let ready = poll(&descriptor, 1, 250)
+            if ready < 0 && errno == EINTR { continue }
+            if ready == 0 && process.isRunning { continue }
+            guard ready > 0, descriptor.revents & Int16(POLLIN) != 0 else { break }
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            data.append(chunk)
+            if let progress {
+                progress.receivedProgress()
+                data = data.suffix(8192)
+            }
+        }
+        // agy stream events may contain tool transcripts. Only inspect the final result for errors.
+        return progress == nil ? data : Data(data.split(separator: 10).last ?? Data())
     }
 
     private static func evaluateLocalReadiness(
@@ -552,6 +563,7 @@ enum AgentOrganizeDispatcher: Sendable {
     }
 
     private static func classifyFailure(output: String, timedOut: Bool) -> OrganizeFailureKind {
+        if timedOut { return .timedOut }
         let lower = output.lowercased()
         let authMarkers = [
             "not logged in",
@@ -579,7 +591,7 @@ enum AgentOrganizeDispatcher: Sendable {
         if authMarkers.contains(where: { lower.contains($0) }) {
             return .notAuthenticated
         }
-        return timedOut ? .timedOut : .other
+        return .other
     }
 
     private static func resolveExecutableFallback(for choice: OrganizeAgentChoice) -> DetectedAgentCLI? {
@@ -605,7 +617,7 @@ enum AgentOrganizeDispatcher: Sendable {
     ) -> [String] {
         switch choice {
         case .antigravity:
-            return ["-p", prompt, "--mode", "auto", "--dangerously-skip-permissions", "--print-timeout", "180s"]
+            return ["-p", prompt, "--mode", "auto", "--dangerously-skip-permissions", "--output-format", "stream-json", "--print-timeout", "0s"]
         case .claude:
             var args = ["-p", prompt, "--permission-mode", "acceptEdits", "--no-session-persistence"]
             if let sessionId = ephemeralSessionId, !sessionId.isEmpty {

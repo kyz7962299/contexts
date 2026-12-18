@@ -30,8 +30,13 @@ struct BridgeClient: Sendable {
         self.config = config
     }
 
-    func run<T: Decodable & Sendable>(_ arguments: [String], stdin: String? = nil, as type: T.Type) async throws -> T {
-        let data = try await executeRaw(arguments: arguments, stdin: stdin)
+    typealias ProgressHandler = @MainActor @Sendable (OnboardingEvent) -> Void
+
+    func run<T: Decodable & Sendable>(
+        _ arguments: [String], stdin: String? = nil, as type: T.Type,
+        progress: ProgressHandler? = nil
+    ) async throws -> T {
+        let data = try await executeRaw(arguments: arguments, stdin: stdin, progress: progress)
         let decoder = JSONDecoder()
         if let envelope = try? decoder.decode(ErrorEnvelope.self, from: data), envelope.ok == false {
             throw BridgeError.serverError(envelope.error ?? "Unknown bridge error")
@@ -44,7 +49,7 @@ struct BridgeClient: Sendable {
         }
     }
 
-    private func executeRaw(arguments: [String], stdin: String?) async throws -> Data {
+    private func executeRaw(arguments: [String], stdin: String?, progress: ProgressHandler?) async throws -> Data {
         let config = self.config
         return try await Task.detached(priority: .userInitiated) {
             let process = Process()
@@ -76,7 +81,22 @@ struct BridgeClient: Sendable {
                 outPipe.fileHandleForReading.readDataToEndOfFile()
             }.value
             async let errRead = Task.detached(priority: .userInitiated) {
-                errPipe.fileHandleForReading.readDataToEndOfFile()
+                let handle = errPipe.fileHandleForReading
+                guard let progress else { return handle.readDataToEndOfFile() }
+                let decoder = JSONDecoder()
+                var diagnostics = Data()
+                do {
+                    for try await line in handle.bytes.lines {
+                        if let event = try? decoder.decode(OnboardingEvent.self, from: Data(line.utf8)) {
+                            await progress(event)
+                        } else {
+                            diagnostics.append(contentsOf: line.utf8)
+                        }
+                    }
+                } catch {
+                    diagnostics.append(contentsOf: error.localizedDescription.utf8)
+                }
+                return diagnostics
             }.value
 
             if let stdin {

@@ -248,7 +248,7 @@ struct MenuBarIconView: View {
         }
         .foregroundStyle(.primary)
         .frame(width: 22, height: 22)
-        .onChange(of: store.activityPulseToken) { _, _ in
+        .onChange(of: store.activityPulseToken &+ store.backgroundWaveToken) { _, _ in
             triggerPulse()
         }
         .onDisappear {

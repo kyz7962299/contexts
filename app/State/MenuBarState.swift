@@ -78,6 +78,7 @@ final class MenuBarState {
     var searchText = ""
     var materialFilter: MaterialCategoryFilter = .all
     var searchAllProjects = false
+    @ObservationIgnored private(set) var toastSession: UUID?
     var toastMessage: String?
     var hoverPreviewToast: String?
     var postOnboardingGuide: PostOnboardingGuideContext?
@@ -247,7 +248,18 @@ final class MenuBarState {
         selectedTaskId = actScope
     }
 
+    func beginToastSession() {
+        toastSession = UUID()
+    }
+
+    func endToastSession() {
+        toastSession = nil
+        clearToast()
+        setHoverPreviewToast(nil)
+    }
+
     func showToast(_ message: String, duration: TimeInterval = 3.2) {
+        guard toastSession != nil else { return }
         toastTask?.cancel()
         toastMessage = message
         onToastChange?(message)
@@ -268,6 +280,7 @@ final class MenuBarState {
     }
 
     func setHoverPreviewToast(_ message: String?) {
+        guard message == nil || toastSession != nil else { return }
         let clean = message?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (clean?.isEmpty == false) ? clean : nil
         guard hoverPreviewToast != normalized else { return }

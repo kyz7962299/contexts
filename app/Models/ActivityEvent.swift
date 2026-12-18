@@ -12,6 +12,12 @@ struct ActivityEvent: Codable, Equatable, Hashable, Identifiable, Sendable {
     let itemTitle: String
     let hitCount: Int
     let client: String
+    let runID: String?
+
+    static func clientKey(_ raw: String) -> String {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["", "ctx", "ctxs", "终端"].contains(name) ? "终端" : name
+    }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -25,5 +31,6 @@ struct ActivityEvent: Codable, Equatable, Hashable, Identifiable, Sendable {
         case itemTitle = "item_title"
         case hitCount = "hit_count"
         case client
+        case runID = "run_id"
     }
 }

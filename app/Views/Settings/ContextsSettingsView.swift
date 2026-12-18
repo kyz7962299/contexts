@@ -40,6 +40,7 @@ struct ContextsSettingsView: View {
                         }
                     }
                 }
+                .scrollIndicators(.never)
                 .frame(width: 540, height: 450)
             } else {
                 SparkleLoadingView(size: 32)

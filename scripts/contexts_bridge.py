@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -277,12 +278,15 @@ def _switch_demo_language(home: Path, target_lang: str, selected_task_id: str = 
     res = store.complete_onboarding(
         home,
         {"default_collect_mode": state["settings"].get("default_collect_mode", "manual"), "workspaces": ws_entries},
+        reuse_existing=False,
     )
     created_ids = [t["id"] for t in res.get("created_tasks", []) if t.get("id")]
     try:
+        if res["failures"]:
+            raise RuntimeError("Could not index all demo workspaces")
         _hydrate_demo_tasks(home, created_ids, manifest)
     except Exception:
-        for task_id in created_ids:
+        for task_id in res["new_task_ids"]:
             store.delete_task(home, task_id)
         raise
 
@@ -451,6 +455,45 @@ def _seed_demo_scenario(home: Path, scenario: str) -> tuple[dict | None, dict]:
     return _find_enriched_task(snap, tid), snap
 
 
+def _complete_onboarding(home: Path, payload: dict, stream: bool) -> dict:
+    # Keep stdout a single JSON response. Only indices, phases and counts cross the progress pipe.
+    timings: list[dict] = []
+    started = time.monotonic()
+
+    def advance(event: dict) -> None:
+        nonlocal started
+        now = time.monotonic()
+        if timings:
+            timings[-1]["duration_ms"] = round((now - started) * 1000)
+        started = now
+        timings.append(event.copy())
+        if stream:
+            print(json.dumps(event), file=sys.stderr, flush=True)
+
+    res = store.complete_onboarding(home, payload, progress=advance)
+    created_ids = [t["id"] for t in res["created_tasks"]]
+    advance({"index": -1, "stage": "snapshot", "completed": len(created_ids)})
+    try:
+        manifest = _load_demo_manifest(home)
+        if manifest is not None and created_ids:
+            _hydrate_demo_tasks(home, created_ids, manifest)
+        snap = store.build_snapshot(home)
+    except Exception as exc:
+        timings[-1]["error"] = type(exc).__name__
+        raise
+    finally:
+        timings[-1]["duration_ms"] = round((time.monotonic() - started) * 1000)
+        if stream:
+            report = {"stages": timings, "failures": res["failures"], "warnings": res["warnings"]}
+            try:
+                (home / "onboarding-timings.json").write_text(json.dumps(report), encoding="utf-8")
+            except OSError:
+                pass  # Diagnostics must not fail a completed import.
+    enriched = [t for tid in created_ids if (t := _find_enriched_task(snap, tid)) is not None]
+    return {"ok": True, "created_tasks": enriched, "failures": res["failures"],
+            "warnings": res["warnings"], "snapshot": snap}
+
+
 def _emit(payload: dict) -> int:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n")
     sys.stdout.flush()
@@ -485,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_onb = sub.add_parser("complete-onboarding")
     p_onb.add_argument("--payload-json", required=True)
+    p_onb.add_argument("--progress", action="store_true")
 
     p_tcreate = sub.add_parser("task-create")
     p_tcreate.add_argument("--title", required=True)
@@ -497,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
     p_tupd = sub.add_parser("task-update")
     p_tupd.add_argument("--task-id", required=True)
     p_tupd.add_argument("--payload-json", required=True)
+    p_tupd.add_argument("--pin-only", action="store_true")
 
     p_tdel = sub.add_parser("task-delete")
     p_tdel.add_argument("--task-id", required=True)
@@ -602,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
         home = store.resolve_home(args.home)
         cmd = args.command
         if cmd == "snapshot":
-            return _emit(store.build_snapshot(home))
+            return _emit(store.build_snapshot(home, refresh_map_indexes=True))
 
         if cmd == "discover-sessions":
             linked = _collect_linked_paths(home)
@@ -624,15 +669,7 @@ def main(argv: list[str] | None = None) -> int:
             return _emit({"ok": True, **res})
 
         if cmd == "complete-onboarding":
-            payload = json.loads(args.payload_json)
-            res = store.complete_onboarding(home, payload)
-            created_ids = [t.get("id") for t in res.get("created_tasks", []) if t.get("id")]
-            manifest = _load_demo_manifest(home)
-            if manifest is not None and created_ids:
-                _hydrate_demo_tasks(home, created_ids, manifest)
-            snap = store.build_snapshot(home)
-            enriched_created = [t for tid in created_ids if (t := _find_enriched_task(snap, tid)) is not None]
-            return _emit({"ok": True, "created_tasks": enriched_created, "snapshot": snap})
+            return _emit(_complete_onboarding(home, json.loads(args.payload_json), args.progress))
 
         if cmd == "seed-demo-scenario":
             task, snap = _seed_demo_scenario(home, args.scenario)
@@ -679,7 +716,11 @@ def main(argv: list[str] | None = None) -> int:
 
         if cmd == "task-update":
             payload = json.loads(args.payload_json)
+            if args.pin_only and (set(payload) != {"pinned"} or not isinstance(payload["pinned"], bool)):
+                raise ValueError("--pin-only requires a single boolean pinned field")
             task = store.update_task(home, args.task_id, payload)
+            if args.pin_only:
+                return _emit({"ok": True, "pinned": task["pinned"], "revision": task["pin_revision"]})
             snap = store.build_snapshot(home)
             return _emit({"ok": True, "task": _find_enriched_task(snap, task["id"]), "snapshot": snap})
 

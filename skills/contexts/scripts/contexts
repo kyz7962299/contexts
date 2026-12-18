@@ -30,6 +30,7 @@ if str(ROOT) not in sys.path:
 from contexts_core import collector
 from contexts_core import demo
 from contexts_core import denoiser
+from contexts_core import map_parser
 from contexts_core import session_scanner
 from contexts_core import store
 
@@ -115,21 +116,20 @@ def _fmt_ls(snap: dict, *, show_all: bool, cwd: str) -> str:
     return "\n".join(lines)
 
 
-def _fmt_show(snap: dict, scope: str, *, include_superseded: bool) -> str:
+def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) -> str:
     if scope == "global":
         title = "Global Memory"
-        policy = snap["settings"]["default_collect_mode"]
+        policy = state["settings"]["default_collect_mode"]
         cfg_policy = policy
         ws = ""
-        dirty = snap["global_dirty_since_collect"]
-        m_map = snap["global_map"]
-        memories = snap["global_memories"]
-        items = snap["global_stream"]
+        dirty = state["global_dirty_since_collect"]
+        m_map = state["global_map"]
+        memories = state["global_memories"]
+        items = state["global_stream"]
     else:
-        t = next(x for x in snap["tasks"] if x["id"] == scope)
+        t = next(x for x in state["tasks"] if x["id"] == scope)
         title = t["title"]
-        policy = t["effective_collect_mode"]
-        cfg_policy = t["collect_mode"]
+        cfg_policy, policy = store.task_collect_modes(state["settings"], t)
         ws = t.get("workspace_path", "")
         dirty = t.get("dirty_since_collect", False)
         m_map = t["map"]
@@ -143,7 +143,13 @@ def _fmt_show(snap: dict, scope: str, *, include_superseded: bool) -> str:
     out.append(meta)
 
     out.append("\n## MAP")
-    out.append(m_map.get("summary") or "(empty)")
+    summary = m_map.get("summary")
+    if scope != "global":
+        ws_map = map_parser.build_workspace_map(home, t)
+        summary = ws_map.get("current_summary") or summary
+        if ws_map.get("project_map_oversized"):
+            out.append("PROJECT_MAP.md exceeds 150 lines. Archive detailed history and rationale when organizing.")
+    out.append(summary or "(empty)")
     for a in m_map.get("anchors", []):
         q = f" — \"{a['quote']}\"" if a.get("quote") else ""
         loc = f" · {a['locator']}" if a.get("locator") else ""
@@ -167,9 +173,10 @@ def _fmt_show(snap: dict, scope: str, *, include_superseded: bool) -> str:
             out.append(f"  ~ {m['id']} (by {m.get('superseded_by_id', '')}): {m['content']}")
 
     out.append(f"\n## STREAM ({len(items)} items)")
-    for it in items:
-        if it.get("status") == "superseded" and not include_superseded:
+    for item in items:
+        if item.get("status") == "superseded" and not include_superseded:
             continue
+        it = store.item_with_availability(item)
         flags = []
         if it.get("exists") is False:
             flags.append("MISSING")
@@ -471,7 +478,8 @@ def main(argv: list[str] | None = None) -> int:
             return _out(_fmt_ls(snap, show_all=args.all, cwd=args.cwd), as_json=False)
 
         if cmd == "show":
-            snap = store.build_snapshot(home)
+            # JSON exposes desktop-only fields. Text needs just one map and live file flags.
+            snap = store.build_snapshot(home) if as_json else store.load_state(home)
             scope = collector.resolve_scope(snap, args.scope, cwd=args.cwd)
             _log_activity("show", scope=scope, summary="查看工作区路标")
             if as_json:
@@ -485,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
                     }, as_json=True)
                 t = next(x for x in snap["tasks"] if x["id"] == scope)
                 return _out(t, as_json=True)
-            return _out(_fmt_show(snap, scope, include_superseded=args.superseded), as_json=False)
+            return _out(_fmt_show(home, snap, scope, include_superseded=args.superseded), as_json=False)
 
         if cmd == "read":
             state = store.load_state(home)
@@ -570,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "add":
             state = store.load_state(home)
             scope = collector.resolve_scope(state, args.scope)
-            added = store.add_path_items(home, scope, args.paths)
+            added = store.add_path_items(home, scope, args.paths, added_via="cli")
             _log_activity("add", scope=scope, summary=f"接入 {len(added)} 份资料")
             return _out({"ok": True, "added": added} if as_json else f"Added {len(added)} item(s) to {scope}", as_json=as_json)
 

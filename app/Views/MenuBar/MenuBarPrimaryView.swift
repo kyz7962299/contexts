@@ -223,7 +223,6 @@ struct MenuBarPrimaryView: View {
     @State private var detectedAgentClients: [IntegrationLinkStatus] = []
     @State private var onboardingMultiSelect = false
     @State private var selectedOnboardingPaths: Set<String> = []
-    @State private var isBatchOnboardingImporting = false
     @State private var availableOrganizeCLIs: [DetectedAgentCLI] = []
 
     private let pageWidth: CGFloat = 412
@@ -272,6 +271,7 @@ struct MenuBarPrimaryView: View {
     }
 
     private var desiredPopoverHeight: CGFloat {
+        if store.onboardingBatch != nil { return 240 }
         if store.snapshot == nil {
             return 260
         }
@@ -351,6 +351,8 @@ struct MenuBarPrimaryView: View {
                             .foregroundStyle(.primary)
                     }
                     .frame(width: pageWidth, height: 260, alignment: .center)
+                } else if let batch = store.onboardingBatch {
+                    OnboardingProgressView(batch: batch, retry: retryOnboardingBatch, dismiss: finishOnboardingBatch)
                 } else if let guide = state.postOnboardingGuide {
                     onboardingCompletionGuideView(guide)
                 } else if tasks.isEmpty {
@@ -378,12 +380,12 @@ struct MenuBarPrimaryView: View {
                 }
             }
             .overlay(alignment: .top) {
-                if state.postOnboardingGuide == nil {
+                if store.onboardingBatch == nil && state.postOnboardingGuide == nil {
                     topBar
                 }
             }
             .overlay(alignment: .bottom) {
-                if state.postOnboardingGuide == nil {
+                if store.onboardingBatch == nil && state.postOnboardingGuide == nil {
                     Group {
                         if tasks.count > 1 {
                             pageIndicatorDots(tasks: tasks, activeIndex: idx)
@@ -538,13 +540,13 @@ struct MenuBarPrimaryView: View {
                 }
             }
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
     }
 
     private func configureSwipeCoordinator() {
         pagingCoordinator.canSwipe = { [self] in
-            state.postOnboardingGuide == nil && !state.hasActiveChildPopover && orderedTasks.count > 1
+            store.onboardingBatch == nil && state.postOnboardingGuide == nil && !state.hasActiveChildPopover && orderedTasks.count > 1
         }
         pagingCoordinator.isAtBoundary = { [self] rawDelta in
             let tasks = orderedTasks
@@ -593,14 +595,8 @@ struct MenuBarPrimaryView: View {
     }
 
     @ViewBuilder
-    private func pageDotLabel(isCurrent: Bool, isPinned: Bool, isHovered: Bool) -> some View {
-        let dotFill: Color = if isCurrent {
-            Color.primary.opacity(0.92)
-        } else if isPinned {
-            Color.orange.opacity(0.60)
-        } else {
-            Color.primary.opacity(0.30)
-        }
+    private func pageDotLabel(isCurrent: Bool, isHovered: Bool) -> some View {
+        let dotFill = Color.primary.opacity(isCurrent ? 0.92 : 0.30)
 
         Group {
             if isHovered {
@@ -655,7 +651,7 @@ struct MenuBarPrimaryView: View {
                     state.selectedTaskId = task.id
                     onIdealHeightChange?(desiredPopoverHeight)
                 } label: {
-                    pageDotLabel(isCurrent: isCurrent, isPinned: task.isPinned, isHovered: isDotHovered)
+                    pageDotLabel(isCurrent: isCurrent, isHovered: isDotHovered)
                 }
                 .buttonStyle(NoFlashButtonStyle())
                 .onHover { inside in
@@ -706,6 +702,28 @@ struct MenuBarPrimaryView: View {
 
     // MARK: - Top Header
 
+    private struct InstallUpdateButton: View {
+        @Environment(AppUpdateManager.self) private var updateManager
+        @Environment(\.locale) private var locale
+
+        var body: some View {
+            if case .readyToInstall(let release, _) = updateManager.state {
+                let title = updateManager.installButtonTitle(in: locale)
+                LiquidGlassCircleIconButton(
+                    systemImage: "square.and.arrow.down",
+                    tintColor: Color(red: 0.25, green: 0.66, blue: 1),
+                    isLoading: updateManager.isInstalling
+                ) {
+                    updateManager.performPrimaryBannerAction()
+                }
+                .disabled(updateManager.isInstalling)
+                .accessibilityLabel(title)
+                .accessibilityValue("v\(release.version)")
+                .help("\(title) · v\(release.version)")
+            }
+        }
+    }
+
     private var folderCircleLabel: some View {
         LiquidGlassCircleIconLabel(systemImage: AppSymbols.folderOpen, fontSize: 14, weight: .medium)
     }
@@ -754,10 +772,7 @@ struct MenuBarPrimaryView: View {
                 Spacer(minLength: 4)
 
                 if isOnboarding {
-                    if onboardingMultiSelect && isBatchOnboardingImporting {
-                        SparkleLoadingView(size: 15)
-                            .frame(width: 32, height: 32, alignment: .center)
-                    } else if onboardingMultiSelect && !selectedOnboardingPaths.isEmpty {
+                    if onboardingMultiSelect && !selectedOnboardingPaths.isEmpty {
                         Button {
                             commitOnboardingBatchImport()
                         } label: {
@@ -810,7 +825,11 @@ struct MenuBarPrimaryView: View {
                         SparkleLoadingView(size: 13)
                             .padding(.trailing, 2)
                     }
+                }
 
+                InstallUpdateButton()
+
+                if !isOnboarding {
                     LiquidGlassCircleIconButton(
                         systemImage: "magnifyingglass",
                         fontSize: 14,
@@ -825,7 +844,7 @@ struct MenuBarPrimaryView: View {
                         isPresented: popoverBinding(for: .materials(searchFocused: true)),
                         arrowEdge: .top,
                         width: 368,
-                        initialHeight: 360,
+                        initialHeight: MaterialsListPopoverView.searchHeight(for: currentTask),
                         anchorState: state
                     ) { onIdealHeightChange in
                         MaterialsListPopoverView(
@@ -848,29 +867,28 @@ struct MenuBarPrimaryView: View {
 
     private func commitOnboardingBatchImport() {
         let chosen = visibleOnboardingWorkspaces.filter { selectedOnboardingPaths.contains($0.workspacePath) }
-        guard !chosen.isEmpty, !isBatchOnboardingImporting else { return }
-        isBatchOnboardingImporting = true
+        guard !chosen.isEmpty, !store.isBusy else { return }
         Task {
-            defer { isBatchOnboardingImporting = false }
-            let created = await store.importDiscoveredWorkspaces(
-                chosen,
-                sessions: store.discoveredSessions,
-                shockwaveOrigin: nil
-            )
-            if let first = created.first {
-                let summaries = created.map {
-                    PostOnboardingTaskSummary(id: $0.id, title: $0.title, workspacePath: $0.workspacePath)
-                }
-                selectedOnboardingPaths.removeAll()
-                withAnimation(.spring(duration: 0.56, bounce: 0.16)) {
-                    state.selectedTaskId = first.id
-                    state.postOnboardingGuide = PostOnboardingGuideContext(
-                        tasks: summaries,
-                        isTakeover: true
-                    )
-                }
-            } else {
-                state.showToast(locale.text("连接项目失败，请重试"))
+            await store.startOnboardingBatch(chosen)
+            if store.onboardingBatch?.pending.isEmpty == true { finishOnboardingBatch() }
+        }
+    }
+
+    private func retryOnboardingBatch() {
+        Task {
+            await store.runOnboardingBatch()
+            if store.onboardingBatch?.pending.isEmpty == true { finishOnboardingBatch() }
+        }
+    }
+
+    private func finishOnboardingBatch() {
+        guard let batch = store.onboardingBatch else { return }
+        selectedOnboardingPaths.removeAll()
+        withAnimation(.spring(duration: 0.56, bounce: 0.16)) {
+            store.dismissOnboardingBatch()
+            if let first = batch.successes.first {
+                state.selectedTaskId = first.id
+                state.postOnboardingGuide = PostOnboardingGuideContext(tasks: batch.successes, isTakeover: true)
             }
         }
     }
@@ -883,7 +901,7 @@ struct MenuBarPrimaryView: View {
 
     private func goalHeroCard(for task: ContextTask, isActivePage: Bool) -> some View {
         let wsMap = task.workspaceMap
-        let summaryLines = nonEmptyLines(task.map.summary)
+        let summaryLines = nonEmptyLines(task.currentSummary)
         let bgLines = nonEmptyLines(wsMap?.background ?? "")
         let rawLead = summaryLines.first ?? bgLines.first
         let splitLead = rawLead.map(splitGlanceableGoal)
@@ -891,6 +909,7 @@ struct MenuBarPrimaryView: View {
         let extraBg = (splitLead?.overflow ?? [])
             + Array(summaryLines.dropFirst())
             + bgLines.filter { line in
+                !summaryLines.contains(line) &&
                 line != rawLead && line != primaryGoal && !(splitLead?.overflow.contains(line) ?? false)
             }
 
@@ -1336,7 +1355,7 @@ struct MenuBarPrimaryView: View {
 
     @ViewBuilder
     private func projectShiftsAndNextSection(for task: ContextTask, isActivePage: Bool) -> some View {
-        let nextLine = nonEmptyLines(task.workspaceMap?.nextSteps ?? "").first.map(stripLeadingListMarker)
+        let nextLine = ProjectMapPresentation.steps(task.workspaceMap?.nextSteps ?? "").first { !$0.completed }?.text
         let shiftCount = task.directionShiftCount
         let active = isActivePage && state.activePopover == .projectHistory
         let previewText = nextLine ?? (shiftCount > 0 ? String(format: locale.text("%lld 条方向调整"), shiftCount) : locale.text("沿初始目标推进"))
@@ -1484,7 +1503,7 @@ struct MenuBarPrimaryView: View {
             .frame(maxWidth: .infinity, minHeight: max(desiredPopoverHeight, minPopoverHeight), alignment: .topLeading)
         }
         .defaultScrollAnchor(.top)
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .scrollDisabled(!overflows)
         .onAppear {
             refreshDetectedAgentClients()
@@ -1650,7 +1669,7 @@ struct MenuBarPrimaryView: View {
             }
         }
         .coordinateSpace(name: "onboardingGuideSpace")
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         .task(id: guide.taskId) {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
@@ -1860,7 +1879,7 @@ struct MenuBarPrimaryView: View {
                             workspace: ws,
                             isHovered: false,
                             isBusy: isBusy,
-                            isDisabled: onboardingBusyId != nil || isBatchOnboardingImporting,
+                            isDisabled: onboardingBusyId != nil || store.isBusy,
                             isMultiSelect: onboardingMultiSelect,
                             isChecked: selectedOnboardingPaths.contains(ws.workspacePath),
                             openSwipeRowId: $openUnlinkedSwipeKey,
@@ -1980,14 +1999,6 @@ struct MenuBarPrimaryView: View {
         return trimmed
     }
 
-    private func stripLeadingListMarker(_ line: String) -> String {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let range = trimmed.range(of: #"^(?:\d+\s*[.)、]\s*|[-*•]\s+)"#, options: .regularExpression) {
-            let stripped = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty { return stripped }
-        }
-        return trimmed
-    }
 }
 
 private struct BentoMetricTileView: View {
@@ -2057,22 +2068,11 @@ private struct DecisionCardLabelView: View {
 
             Spacer(minLength: 2)
 
-            HStack(spacing: 5) {
-                if let anchor = card.anchorItem {
-                    ItemKindBadge(item: anchor)
-                        .scaleEffect(0.84)
-                        .frame(width: 13, height: 13)
-                } else {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.primary)
-                }
-                Text(verbatim: card.sourceLabel)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
+            Text(verbatim: card.sourceLabel)
+                .font(.footnote)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
         .padding(11)
         .frame(maxWidth: .infinity, minHeight: 86, maxHeight: .infinity, alignment: .topLeading)

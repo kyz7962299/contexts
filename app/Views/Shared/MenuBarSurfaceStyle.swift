@@ -191,7 +191,7 @@ private struct MenuBarGlassEditorModifier: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
             .scrollContentBackground(.hidden)
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .foregroundStyle(.primary)
             .padding(8)
             .frame(minHeight: minHeight)

@@ -123,13 +123,21 @@ def verify_quote_and_locator(
     return req_loc, ""
 
 
-def _load_active_item_texts(state: dict, scope: str) -> tuple[dict[str, str], dict[str, str]]:
+def _load_active_item_texts(
+    state: dict, scope: str, *, for_index: dict[str, dict] | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
     kind, task = store.find_scope(state, scope)
     items = state["global_stream"] if kind == "global" else task["items"]
     texts_by_id: dict[str, str] = {}
     titles_by_id: dict[str, str] = {}
     for it in items:
         ext = denoiser.extract_for_index_and_collect(it)
+        if for_index is not None:
+            for_index[it["id"]] = {
+                "exists": ext.get("exists", True),
+                "preview": ext.get("preview", ""),
+                "verbatim_text": str(ext.get("verbatim_text") or "")[:store.INDEX_BODY_LIMIT],
+            }
         if not ext.get("exists", True):
             continue
         ct = str(ext.get("collect_text") or ext.get("verbatim_text") or "").strip()
@@ -147,7 +155,8 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
     kind, task = store.find_scope(state, scope)
     memories = state["global_memories"] if kind == "global" else task["memories"]
     active_memories = {m["id"]: m for m in memories if m.get("status", "active") == "active"}
-    texts_by_id, titles_by_id = _load_active_item_texts(state, scope)
+    for_index: dict[str, dict] = {}
+    texts_by_id, titles_by_id = _load_active_item_texts(state, scope, for_index=for_index)
 
     verified_anchors: list[dict] = []
     for raw_a in payload.get("map_anchors", []) if isinstance(payload.get("map_anchors"), list) else []:
@@ -257,7 +266,7 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
         final_anchors = verified_anchors if "map_anchors" in payload else existing_map.get("anchors", [])
         updated_map = {
             "summary": final_summary,
-            "updated_at": ts,
+            "updated_at": ts if isinstance(summary_val, str) else existing_map.get("updated_at", ""),
             "anchors": final_anchors,
         }
         if l_kind == "global":
@@ -269,7 +278,11 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
             l_task["last_collected_at"] = ts
             l_task["updated_at"] = ts
 
+        store.refresh_collected_items(home, scope, target_items, for_index)
         store.save_state(home, latest)
+
+    if l_kind == "task":
+        store._refresh_existing_vaults(home, {scope})
 
     return {
         "ok": True,

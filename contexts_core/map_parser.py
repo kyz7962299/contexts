@@ -8,7 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
-_CACHE_VERSION = 4
+_CACHE_VERSION = 5
+PROJECT_MAP_LINE_LIMIT = 150
 _CODE_EXTENSIONS = {".swift", ".py", ".ts", ".tsx", ".js", ".jsx"}
 _TREE_ENTRY_RE = re.compile(r"^[\s│├└─]+([^\s#]+?)(?:/\s*(?:#\s*(.*))?|\s*(?:#\s*(.*))?)$")
 _SWIFT_SYMBOL_RE = re.compile(r"\b(?:struct|class|enum|actor|func)\s+([A-Za-z_][A-Za-z0-9_]*)")
@@ -149,6 +150,8 @@ def _parse_project_map(path: Path) -> dict:
         return "\n".join(picked).strip()
 
     background = ""
+    goal = ""
+    goal_priority = 0
     conventions = ""
     next_steps = ""
     milestones: list[str] = []
@@ -161,6 +164,15 @@ def _parse_project_map(path: Path) -> dict:
         content = _clean_block(body, limit=6 if is_milestone_heading else 5)
         if not content:
             continue
+        # A preamble, project name or old build note can precede the live goal.
+        heading = re.sub(r"^[\d.、)\s]+", "", _strip_md(tl))
+        priority = 0
+        if heading.startswith(("当前目标", "现阶段目标", "current goal", "current objective")):
+            priority = 2
+        elif heading.startswith(("项目目标", "目标与", "project goal", "project objective")) or heading in ("目标", "goal", "goals"):
+            priority = 1
+        if priority and priority >= goal_priority and not is_milestone_heading:
+            goal, goal_priority = content, priority
         if not background and (title == "__intro__" or any(k in tl for k in ("项目", "阅读入口", "背景", "目标", "map", "存档", "概况"))):
             if not is_milestone_heading:
                 background = content
@@ -189,7 +201,9 @@ def _parse_project_map(path: Path) -> dict:
 
     return {
         "created_at": _earliest_project_map_created_at(path),
-        "background": background,
+        "background": goal or background,
+        "explicit_goal": bool(goal),
+        "line_count": len(lines),
         "conventions": conventions,
         "next_steps": next_steps,
         "milestones": milestones,
@@ -332,7 +346,7 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         except OSError:
             continue
 
-    if project_map_path is None and ws_path:
+    if ws_path:
         try:
             if (ws_path / "PROJECT_MAP.md").is_file():
                 project_map_path = ws_path / "PROJECT_MAP.md"
@@ -364,6 +378,7 @@ def build_workspace_map(home: Path, task: dict) -> dict:
             return hit["data"]
         if kind == "project":
             data = _parse_project_map(path)
+            data["modified_at"] = datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()
         else:
             root = ws_path or path.parent
             data = _parse_codebase(path, root)
@@ -410,6 +425,16 @@ def build_workspace_map(home: Path, task: dict) -> dict:
     fallback_next = "\n".join(summary_lines[1:]) if len(summary_lines) > 1 else ""
 
     background = parsed_proj.get("background") or fallback_bg
+    # Keep a newer explicit collect, but do not let an old summary hide a hand-edited goal.
+    summary = str(task.get("map", {}).get("summary") or "").strip()
+    if parsed_proj.get("explicit_goal"):
+        try:
+            collected = datetime.fromisoformat(task.get("map", {}).get("updated_at") or "")
+            use_file = datetime.fromisoformat(parsed_proj["modified_at"]) >= collected
+        except (TypeError, ValueError):
+            use_file = True
+        if use_file:
+            summary = ""
     conventions = parsed_proj.get("conventions") or ""
     next_steps = parsed_proj.get("next_steps") or fallback_next
     if not conventions:
@@ -421,6 +446,8 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         "is_code_project": is_code_project,
         "project_map_path": str(project_map_path) if project_map_path else "",
         "project_map_created_at": str(parsed_proj.get("created_at") or ""),
+        "project_map_oversized": parsed_proj.get("line_count", 0) > PROJECT_MAP_LINE_LIMIT,
+        "current_summary": summary or background,
         "code_map_path": str(code_map_path) if code_map_path else "",
         "background": background,
         "conventions": conventions,

@@ -7,7 +7,8 @@ struct ContextTask: Codable, Equatable, Identifiable, Sendable {
     let collectMode: TaskCollectPolicy
     let effectiveCollectMode: GlobalCollectMode
     let archived: Bool
-    let pinned: Bool?
+    var pinned: Bool?
+    let pinRevision: Int?
     let createdAt: String
     let updatedAt: String
     let lastCollectedAt: String
@@ -22,6 +23,8 @@ struct ContextTask: Codable, Equatable, Identifiable, Sendable {
     let workspaceHealth: WorkspaceHealth?
 
     var isPinned: Bool { pinned ?? false }
+
+    var currentSummary: String { workspaceMap?.currentSummary ?? map.summary }
 
     var nonSessionItems: [ContextItem] {
         items.filter { $0.kind != "session" }
@@ -54,6 +57,7 @@ struct ContextTask: Codable, Equatable, Identifiable, Sendable {
         case effectiveCollectMode = "effective_collect_mode"
         case archived
         case pinned
+        case pinRevision = "pin_revision"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
         case lastCollectedAt = "last_collected_at"

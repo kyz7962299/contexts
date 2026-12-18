@@ -4,6 +4,13 @@ import Foundation
 @MainActor
 final class ShockwaveSoundPlayer: NSObject, NSSoundDelegate {
     static let shared = ShockwaveSoundPlayer()
+    static let enabledKey = "contexts.shockwaveSoundEnabled"
+    weak var primaryPopover: NSPopover?
+
+    var isPanelVisible: Bool { primaryPopover?.isShown == true && !NSApp.isHidden }
+    var shouldPlay: Bool {
+        isPanelVisible && (UserDefaults.standard.object(forKey: Self.enabledKey) as? Bool ?? true)
+    }
 
     private lazy var cachedAudioData: Data? = {
         guard let url = Bundle.main.url(
@@ -25,6 +32,7 @@ final class ShockwaveSoundPlayer: NSObject, NSSoundDelegate {
     }
 
     func play(for event: ShockwaveEvent) {
+        guard shouldPlay else { return }
         if lastPlayedEventId == event.id {
             return
         }

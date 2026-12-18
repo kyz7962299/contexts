@@ -79,7 +79,7 @@ struct MenuBarEraseView: View {
                 }
             }
             .scrollDisabled(!overflows)
-            .scrollIndicators(.hidden)
+            .scrollIndicators(.never)
             .task(id: material.canonicalKey) {
                 await reloadPreview()
             }

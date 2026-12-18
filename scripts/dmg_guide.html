@@ -337,7 +337,7 @@
         }
       };
 
-      var lang = "zh";
+      var lang = /^zh(?:-|$)/i.test(navigator.language) ? "zh" : "en";
       var resetTimer = null;
 
       var langBtn = document.getElementById("lang-btn");

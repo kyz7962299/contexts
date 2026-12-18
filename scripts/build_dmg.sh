@@ -78,7 +78,7 @@ swift scripts/render_dmg_assets.swift --out "$ASSETS_DIR"
 /usr/bin/ditto "$APP_PATH" "$STAGE_DIR/$APP_BASENAME"
 ln -s /Applications "$STAGE_DIR/Applications"
 
-GUIDE_NAME="macOS 新手指南.html"
+GUIDE_NAME="指南 Guide.html"
 cp scripts/dmg_guide.html "$STAGE_DIR/$GUIDE_NAME"
 swift scripts/render_dmg_assets.swift --apply-icon "$ASSETS_DIR/guide_icon.png" "$STAGE_DIR/$GUIDE_NAME"
 /usr/bin/SetFile -a E "$STAGE_DIR/$GUIDE_NAME"
@@ -146,15 +146,16 @@ on run argv
     set current view of dmgWindow to icon view
     set toolbar visible of dmgWindow to false
     set statusbar visible of dmgWindow to false
-    set the bounds of dmgWindow to {180, 160, 780, 564}
+    set the bounds of dmgWindow to {180, 160, 780, 592}
     set viewOptions to the icon view options of dmgWindow
     set arrangement of viewOptions to not arranged
     set icon size of viewOptions to 104
     set text size of viewOptions to 12
     set background picture of viewOptions to bgAlias
-    set position of item appName of dmgContainer to {166, 134}
-    set position of item "Applications" of dmgContainer to {434, 134}
-    set position of item guideName of dmgContainer to {518, 290}
+    -- Finder offsets icon centers by 32 pt from these stored positions.
+    set position of item appName of dmgContainer to {166, 104}
+    set position of item "Applications" of dmgContainer to {434, 104}
+    set position of item guideName of dmgContainer to {512, 268}
     update dmgContainer without registering applications
     delay 2
     close dmgWindow
@@ -197,3 +198,13 @@ mv -f "$TMP_DMG" "$DMG_PATH"
 
 DMG_SIZE_HUMAN="$(du -h "$DMG_PATH" | awk '{print $1}')"
 echo "Built verified DMG: $DMG_PATH ($DMG_SIZE_HUMAN)"
+
+# Append both lines to the release notes so clients can reject stale releases
+# before downloading and verify the image before installation.
+if [ -n "${CONTEXTS_UPDATE_KEY:-}" ]; then
+  BUILD_NUMBER="$(/usr/bin/plutil -extract CFBundleVersion raw "$APP_PATH/Contents/Info.plist")"
+  [[ "$BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid release build number" >&2; exit 1; }
+  /usr/bin/xcrun swift scripts/sign_update.swift "$CONTEXTS_UPDATE_KEY" "$DMG_PATH" > "$DMG_PATH.signature"
+  printf '<!-- contexts-build:%s -->\n' "$BUILD_NUMBER" >> "$DMG_PATH.signature"
+  echo "Append $DMG_PATH.signature to the release notes."
+fi

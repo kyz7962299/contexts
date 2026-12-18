@@ -1,9 +1,17 @@
 import AppKit
 import SwiftUI
 
+extension AppUpdateManager {
+    func installButtonTitle(in locale: Locale) -> String {
+        if isInstalling { return locale.text("正在安装…") }
+        return canRestartToUpdate ? locale.text("重启更新") : locale.text("打开安装包")
+    }
+}
+
 struct GeneralSettingsTab: View {
     @Environment(\.locale) private var locale
     @AppStorage("appLanguage") private var appLanguageRaw = AppLanguage.system.rawValue
+    @AppStorage(ShockwaveSoundPlayer.enabledKey) private var shockwaveSoundEnabled = true
     let snapshot: AppSnapshot
     let store: ContextsStore
     @Bindable var updateManager: AppUpdateManager
@@ -15,12 +23,17 @@ struct GeneralSettingsTab: View {
 
     var body: some View {
         Form {
-            Section(locale.text("语言")) {
+            Section {
                 Picker(locale.text("显示语言"), selection: $appLanguageRaw) {
                     Text(locale.text("跟随系统")).tag(AppLanguage.system.rawValue)
                     Text(verbatim: "简体中文").tag(AppLanguage.zhHans.rawValue)
                     Text(verbatim: "English").tag(AppLanguage.en.rawValue)
                 }
+                Toggle(locale.text("光波音效"), isOn: $shockwaveSoundEnabled)
+            } footer: {
+                Text(locale.text("仅在主面板展开时播放。收起后只显示菜单栏动效。"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -71,13 +84,16 @@ struct GeneralSettingsTab: View {
                         Text(
                             String(
                                 format: locale.text("当前版本 %@"),
-                                "v\(updateManager.currentShortVersion) (\(updateManager.currentBuildVersion))"
+                                Bundle.main.bundleIdentifier == "local.contexts.beta"
+                                    ? "Beta \(updateManager.currentBuildVersion)"
+                                    : "v\(updateManager.currentShortVersion) (\(updateManager.currentBuildVersion))"
                             )
                         )
                         .font(.body)
                         Text(verbatim: updateStatusSubtitle)
                             .font(.caption)
                             .foregroundStyle(isUpdateError ? Color.red : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     Spacer()
@@ -88,9 +104,11 @@ struct GeneralSettingsTab: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize()
                     }
 
                     updatePrimaryActionButton
+                        .fixedSize()
                 }
             } header: {
                 Text(locale.text("软件更新"))
@@ -172,7 +190,14 @@ struct GeneralSettingsTab: View {
                 ? String(format: locale.text("正在下载 %@ · %lld%%"), "v\(release.version)", pct)
                 : String(format: locale.text("正在下载 %@…"), "v\(release.version)")
         case .readyToInstall(let release, _):
-            return String(format: locale.text("%@ 已就绪"), "v\(release.version)")
+            let version = "v\(release.version)"
+            if updateManager.isInstalling {
+                return String(format: locale.text("正在安装 %@…"), version)
+            }
+            let format = updateManager.canRestartToUpdate
+                ? locale.text("%@ 已就绪")
+                : locale.text("%@ 已就绪，请打开安装包并手动替换应用")
+            return String(format: format, version)
         case .upToDate(let checkedAt):
             let ts = ContextDateFormatter.relativeDateTime(for: checkedAt.ISO8601Format(), locale: locale)
             return "\(locale.text("已是最新版本")) · \(String(format: locale.text("上次检查 %@"), ts))"
@@ -207,11 +232,12 @@ struct GeneralSettingsTab: View {
                 .controlSize(.small)
                 .disabled(true)
         case .readyToInstall:
-            Button(locale.text("重启更新")) {
+            Button(updateManager.installButtonTitle(in: locale)) {
                 updateManager.performPrimaryBannerAction()
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            .disabled(updateManager.isInstalling)
         case .idle, .upToDate, .failed:
             Button(locale.text("检查更新")) {
                 Task { _ = await updateManager.checkForUpdates(userInitiated: true) }

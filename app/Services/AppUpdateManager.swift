@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import Observation
-import Security
 import os
 
 struct AppReleaseInfo: Equatable, Sendable {
@@ -185,7 +184,12 @@ final class AppUpdateManager {
     @ObservationIgnored private var schedulerTask: Task<Void, Never>?
     @ObservationIgnored private var activeCheckTask: Task<AppUpdateState, Never>?
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
-    @ObservationIgnored private var installTask: Task<Void, Never>?
+    private(set) var isInstalling = false
+
+    var canRestartToUpdate: Bool {
+        guard case .readyToInstall(let release, let file) = state else { return false }
+        return release.isSimulated || UpdateInstaller.canReplace(Bundle.main.bundleURL, with: file)
+    }
     @ObservationIgnored private var simulatedTask: Task<Void, Never>?
 
     init() {
@@ -342,7 +346,10 @@ final class AppUpdateManager {
                 let now = Date()
                 self.lastUpdateCheckDate = now
                 let remoteVer = Self.normalizedVersionLabel(payload.tag_name)
-                guard Self.isNewerVersion(remoteVer, than: shortVersion) else {
+                // A retired release can have a higher tag but an older binary.
+                guard Self.isNewerVersion(remoteVer, than: shortVersion),
+                      let remoteBuild = Self.releaseBuild(in: payload.body),
+                      let localBuild = Int(self.currentBuildVersion), remoteBuild > localBuild else {
                     self.state = .upToDate(checkedAt: now)
                     return self.state
                 }
@@ -415,7 +422,11 @@ final class AppUpdateManager {
         let cacheBase = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(filePath: NSTemporaryDirectory(), directoryHint: .isDirectory)
         let rawName = release.assetName ?? assetURL.lastPathComponent
-        let cleanName = rawName.isEmpty ? "Contexts-\(release.version).zip" : rawName
+        guard !rawName.contains("/"), ["zip", "dmg"].contains((rawName as NSString).pathExtension.lowercased()) else {
+            reportInstallFailure("更新包校验失败，请重新检查更新")
+            return
+        }
+        let cleanName = rawName
         let destURL = cacheBase
             .appending(path: bundleId, directoryHint: .isDirectory)
             .appending(path: "Updates", directoryHint: .isDirectory)
@@ -435,6 +446,17 @@ final class AppUpdateManager {
             do {
                 let downloadedURL = try await runner.download(from: assetURL)
                 guard !Task.isCancelled else { return }
+                if downloadedURL.pathExtension.lowercased() == "dmg" {
+                    do {
+                        try await Task.detached(priority: .utility) {
+                            try UpdateInstaller.verifyImage(downloadedURL, release: release)
+                        }.value
+                    } catch {
+                        if !Task.isCancelled { self.reportInstallFailure("更新包校验失败，请重新检查更新") }
+                        return
+                    }
+                }
+                guard !Task.isCancelled else { return }
                 self.bannerDismissedForTag = nil
                 self.state = .readyToInstall(release, localFileURL: downloadedURL)
             } catch {
@@ -445,43 +467,33 @@ final class AppUpdateManager {
         }
     }
 
-    func installDownloadedUpdate(release: AppReleaseInfo, localURL: URL) {
-        guard installTask == nil else { return }
-        let loc = activeLocale
-        let ext = localURL.pathExtension.lowercased()
-        let bundleURL = Bundle.main.bundleURL.standardizedFileURL
-        let bundlePath = bundleURL.path(percentEncoded: false)
-        let parentWritable = FileManager.default.isWritableFile(atPath: bundleURL.deletingLastPathComponent().path(percentEncoded: false))
-        let canReplaceInPlace = ext == "zip"
-            && bundleURL.pathExtension == "app"
-            && parentWritable
-            && !bundlePath.hasPrefix("/Volumes/")
-            && !bundlePath.contains("/AppTranslocation/")
+    private func reportInstallFailure(_ message: String) {
+        state = .failed(message: message)
+        onTransientToast?(activeLocale.text(message))
+    }
 
-        guard canReplaceInPlace else {
-            NSWorkspace.shared.activateFileViewerSelecting([localURL])
-            onTransientToast?(loc.text("已在访达中打开安装包"))
+    private func installDownloadedUpdate(release: AppReleaseInfo, localURL: URL) {
+        guard !isInstalling else { return }
+        guard canRestartToUpdate else {
+            if !NSWorkspace.shared.open(localURL) {
+                reportInstallFailure("无法打开安装包，请重新检查更新")
+            }
             return
         }
-
-        let currentPID = ProcessInfo.processInfo.processIdentifier
-        let currentVersion = currentShortVersion
-        installTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.installTask = nil }
+        let installed = Bundle.main.bundleURL.standardizedFileURL
+        let current = currentShortVersion
+        isInstalling = true
+        Task {
+            defer { isInstalling = false }
             do {
                 let prepared = try await Task.detached(priority: .utility) {
-                    try Self.extractAndPrepareUpdate(
-                        zipURL: localURL,
-                        installedAppURL: bundleURL,
-                        currentVersion: currentVersion
-                    )
+                    try UpdateInstaller.prepare(file: localURL, release: release, installed: installed, currentVersion: current)
                 }.value
                 do {
                     try Self.spawnSelfReplaceScript(
-                        targetPID: currentPID,
+                        targetPID: ProcessInfo.processInfo.processIdentifier,
                         extractedAppURL: prepared.appURL,
-                        destinationAppURL: bundleURL,
+                        destinationAppURL: installed,
                         stagingDirURL: prepared.stagingDirURL
                     )
                 } catch {
@@ -489,9 +501,10 @@ final class AppUpdateManager {
                     throw error
                 }
                 NSApp.terminate(nil)
+            } catch UpdateInstaller.Failure.invalidPackage {
+                reportInstallFailure("更新包校验失败，请重新检查更新")
             } catch {
-                NSWorkspace.shared.activateFileViewerSelecting([localURL])
-                self.onTransientToast?(loc.text("安装更新失败，已在访达中打开安装包"))
+                reportInstallFailure("安装更新失败，请重试")
             }
         }
     }
@@ -556,92 +569,6 @@ final class AppUpdateManager {
         }
     }
 
-    private nonisolated static func extractAndPrepareUpdate(
-        zipURL: URL,
-        installedAppURL: URL,
-        currentVersion: String
-    ) throws -> (appURL: URL, stagingDirURL: URL) {
-        let fm = FileManager.default
-        guard let expectedBundleID = Bundle(url: installedAppURL)?.bundleIdentifier else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let trustedRequirement = try updateSigningRequirement(for: installedAppURL)
-        let stagingDir = try fm.url(
-            for: .itemReplacementDirectory,
-            in: .userDomainMask,
-            appropriateFor: installedAppURL,
-            create: true
-        )
-        var prepared = false
-        defer {
-            if !prepared { try? fm.removeItem(at: stagingDir) }
-        }
-
-        let ditto = Process()
-        ditto.executableURL = URL(filePath: "/usr/bin/ditto")
-        ditto.arguments = ["-xk", zipURL.path(percentEncoded: false), stagingDir.path(percentEncoded: false)]
-        try ditto.run()
-        ditto.waitUntilExit()
-        guard ditto.terminationStatus == 0 else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-
-        let topEntries = try fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil)
-        var candidateApps = topEntries.filter { $0.pathExtension.lowercased() == "app" }
-        if candidateApps.isEmpty {
-            for dir in topEntries where dir.lastPathComponent != "__MACOSX" {
-                if let sub = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
-                    candidateApps.append(contentsOf: sub.filter { $0.pathExtension.lowercased() == "app" })
-                }
-            }
-        }
-        let stagingPath = stagingDir.resolvingSymlinksInPath().path
-        let matching = candidateApps.filter { url in
-            guard url.resolvingSymlinksInPath().path.hasPrefix(stagingPath + "/"),
-                  (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
-                  let candidate = Bundle(url: url),
-                  candidate.bundleIdentifier == expectedBundleID,
-                  let version = candidate.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                  let executable = candidate.executableURL,
-                  fm.isExecutableFile(atPath: executable.path) else { return false }
-            return isNewerVersion(version, than: currentVersion)
-        }
-        guard matching.count == 1, let appURL = matching.first else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        let candidate = try staticCode(at: appURL)
-        let validationFlags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckNestedCode)
-        guard SecStaticCodeCheckValidity(candidate, validationFlags, trustedRequirement) == errSecSuccess else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        prepared = true
-
-        return (appURL, stagingDir)
-    }
-
-    private nonisolated static func staticCode(at url: URL) throws -> SecStaticCode {
-        var code: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else {
-            throw CocoaError(.fileReadCorruptFile)
-        }
-        return code
-    }
-
-    private nonisolated static func updateSigningRequirement(for appURL: URL) throws -> SecRequirement {
-        let code = try staticCode(at: appURL)
-        var developerID: SecRequirement?
-        let developerIDRule = "anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
-        var identity: SecRequirement?
-        guard SecRequirementCreateWithString(developerIDRule as CFString, [], &developerID) == errSecSuccess,
-              let developerID,
-              SecStaticCodeCheckValidity(code, [], developerID) == errSecSuccess,
-              SecCodeCopyDesignatedRequirement(code, [], &identity) == errSecSuccess,
-              let identity else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-        return identity
-    }
-
     private nonisolated static func spawnSelfReplaceScript(
         targetPID: Int32,
         extractedAppURL: URL,
@@ -653,8 +580,8 @@ final class AppUpdateManager {
         #!/bin/sh
         set -e
         PID="$1"
-        SRC="$2"
-        DST="$3"
+        SRC="${2%/}"
+        DST="${3%/}"
         STAGE="$4"
         BACKUP="$DST.prev.$$"
         trap '/bin/rm -rf "$STAGE"' EXIT
@@ -666,17 +593,22 @@ final class AppUpdateManager {
           fi
           sleep 0.2
         done
-        /bin/mv "$DST" "$BACKUP"
+        if ! /bin/mv "$DST" "$BACKUP"; then
+          /usr/bin/open -n "$DST"
+          exit 1
+        fi
         if /bin/mv "$SRC" "$DST"; then
           if /usr/bin/open -n "$DST"; then
             /bin/rm -rf "$BACKUP"
           else
             /bin/mv "$DST" "$SRC"
             /bin/mv "$BACKUP" "$DST"
+            /usr/bin/open -n "$DST"
             exit 1
           fi
         else
           /bin/mv "$BACKUP" "$DST"
+          /usr/bin/open -n "$DST"
           exit 1
         fi
         """
@@ -712,6 +644,13 @@ final class AppUpdateManager {
             return preferredDmg
         }
         return dmgs.first
+    }
+
+    private static func releaseBuild(in notes: String?) -> Int? {
+        let prefix = "<!-- contexts-build:"
+        guard let line = notes?.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix(prefix) }),
+              line.hasSuffix(" -->") else { return nil }
+        return Int(line.dropFirst(prefix.count).dropLast(4))
     }
 
     nonisolated static func normalizedVersionLabel(_ raw: String) -> String {

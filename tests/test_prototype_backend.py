@@ -646,6 +646,18 @@ class PrototypeBackendTests(unittest.TestCase):
         store.delete_task(demo_home, study_task["id"])
         store.delete_task(demo_home, creative_task["id"])
 
+        # If a target workspace disappears, rollback includes the partially created task.
+        before = store.load_state(demo_home)["tasks"]
+        target = Path(manifest_zh["scenarios_by_lang"]["en"][0]["workspace_path"])
+        held = target.rename(target.with_name(target.name + ".held"))
+        try:
+            with self.assertRaisesRegex(RuntimeError, "Could not index"):
+                contexts_bridge._switch_demo_language(demo_home, "en")
+            self.assertEqual(store.load_state(demo_home)["tasks"], before)
+            self.assertEqual(contexts_bridge._load_demo_manifest(demo_home)["lang"], "zh")
+        finally:
+            held.rename(target)
+
         sw_en = contexts_bridge._switch_demo_language(demo_home, "en", selected_task_id=life_task["id"])
         self.assertEqual(sw_en["lang"], "en")
         en_snap = sw_en["snapshot"]

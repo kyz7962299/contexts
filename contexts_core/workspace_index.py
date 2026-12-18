@@ -111,6 +111,13 @@ def is_safe_project_workspace(ws_path: Path | None, *, demo_root: Path | None = 
     return True
 
 
+def is_bundle_directory(relative_path: Path) -> bool:
+    """Skip app assets without hiding ordinary project folders named Resources."""
+    return relative_path.suffix.casefold() in {".xcassets", ".app", ".bundle"} or (
+        relative_path.name.casefold() == "resources" and relative_path.parent.name.casefold() == "app"
+    )
+
+
 def discover_workspace_documents(
     ws_path: Path,
     *,
@@ -150,7 +157,7 @@ def discover_workspace_documents(
                         continue
                     try:
                         if entry.is_dir(follow_symlinks=False):
-                            if name in _SKIP_DIR_NAMES:
+                            if name in _SKIP_DIR_NAMES or is_bundle_directory(Path(entry.path).relative_to(root)):
                                 continue
                             if depth + 1 <= max_depth:
                                 stack.append((Path(entry.path), depth + 1))
@@ -221,7 +228,7 @@ def _clear_managed_symlinks(directory: Path) -> None:
 def _write_vault_index(vault_dir: Path, task: dict, ws_map: dict, counts: dict[str, int]) -> None:
     title = str(task.get("title") or vault_dir.parent.name).strip()
     goal = ""
-    raw_summary = str(task.get("map", {}).get("summary") or ws_map.get("background") or "").strip()
+    raw_summary = str(ws_map.get("current_summary") or task.get("map", {}).get("summary") or ws_map.get("background") or "").strip()
     if raw_summary:
         goal = raw_summary.splitlines()[0].strip()
 
@@ -490,7 +497,10 @@ def compute_workspace_health(
     existence_pts = 6 if missing_count == 0 else 0
 
     # 3. Project map & goal (20 pts)
+    oversized = bool(ws_map.get("project_map_oversized"))
     map_pts = (12 if has_project_map else 0) + (8 if has_goal else 0)
+    if has_project_map and oversized:
+        map_pts -= 6
 
     # 4. Agent ctx collaboration count (15 pts; memories/status excluded from tidiness scoring)
     calls = max(0, int(ctx_call_count))
@@ -527,6 +537,7 @@ def compute_workspace_health(
         "outdated_count": outdated_count,
         "incorrect_count": incorrect_count,
         "has_project_map": has_project_map,
+        "project_map_oversized": oversized,
         "has_goal": has_goal,
         "active_memory_count": active_memory_count,
         "ctx_call_count": calls,
@@ -537,8 +548,10 @@ _WRITE_HINT_RE = re.compile(
     r"(?:write_file|edit_file|apply_patch|create_file|\"Write\"|\"Edit\"|\"MultiEdit\"|\.save\(|write_text|write_bytes|open\([^)]*[\"']w)",
     re.IGNORECASE,
 )
+# Try only at the start of a filename, never at every suffix of a long JSON token.
+_DOC_NAME_CHAR = r"[^\s\"'<>()\[\]{}/\\]"
 _DOC_NAME_IN_TEXT_RE = re.compile(
-    r"([^\s\"'<>()\[\]{}/\\]+\.(?:md|markdown|docx|pdf|txt|csv|tsv))",
+    rf"(?<!{_DOC_NAME_CHAR})({_DOC_NAME_CHAR}+\.(?:md|markdown|docx|pdf|txt|csv|tsv))",
     re.IGNORECASE,
 )
 _TOOL_DOCX_AUTHORS = {"", "python-docx", "pandoc", "libreoffice"}

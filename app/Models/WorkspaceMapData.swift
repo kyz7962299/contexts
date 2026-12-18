@@ -6,6 +6,7 @@ struct WorkspaceMapData: Codable, Equatable, Sendable {
     let projectMapCreatedAt: String?
     let codeMapPath: String
     let background: String
+    let currentSummary: String?
     let conventions: String
     let nextSteps: String
     let milestones: [String]?
@@ -21,6 +22,7 @@ struct WorkspaceMapData: Codable, Equatable, Sendable {
         case projectMapCreatedAt = "project_map_created_at"
         case codeMapPath = "code_map_path"
         case background
+        case currentSummary = "current_summary"
         case conventions
         case nextSteps = "next_steps"
         case milestones

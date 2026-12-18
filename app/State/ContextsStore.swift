@@ -179,6 +179,8 @@ private final class WorkspaceMapFileWatcher: @unchecked Sendable {
 final class ContextsStore {
     private(set) var snapshot: AppSnapshot?
     private(set) var isBusy = false
+    private(set) var onboardingBatch: OnboardingBatch?
+    private(set) var failedImportPaths: Set<String> = []
     private(set) var isRefreshingWorkspace = false
     private(set) var isDiscoveringWorkspaces = false
     private(set) var hasLoadedDiscoveredWorkspaces = false
@@ -191,6 +193,7 @@ final class ContextsStore {
     private(set) var shockwaveEvent: ShockwaveEvent?
     private(set) var recentActivities: [ActivityEvent] = []
     private(set) var activityPulseToken: Int = 0
+    private(set) var backgroundWaveToken: Int = 0
     private(set) var lastActiveScopeId: String?
     private(set) var optimisticStarredByKey: [String: Bool] = [:]
     private(set) var optimisticallyDeletedMemoryIds: Set<String> = []
@@ -201,6 +204,19 @@ final class ContextsStore {
     var errorMessage: String?
 
     @ObservationIgnored private var starMutationSeqByKey: [String: Int] = [:]
+
+    private struct PinRequest {
+        let pinned: Bool
+        let completion: (Bool, Bool) -> Void
+    }
+
+    private struct PinReceipt: Decodable, Sendable {
+        let pinned: Bool
+        let revision: Int
+    }
+
+    private var pendingPins: [String: PinRequest] = [:]
+    private var confirmedPins: [String: PinReceipt] = [:]
 
     @ObservationIgnored var onGoalNoticesChange: (([GoalUpdateNotice]) -> Void)?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
@@ -292,7 +308,7 @@ final class ContextsStore {
 
     private func ingestActivityFile(at fileURL: URL, triggerPulse: Bool) {
         guard let raw = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
-        let lines = raw.split(whereSeparator: \.isNewline).suffix(30)
+        let lines = raw.split(whereSeparator: \.isNewline).suffix(150)
         let decoder = JSONDecoder()
         var decoded: [ActivityEvent] = []
         for line in lines {
@@ -347,7 +363,7 @@ final class ContextsStore {
     }
 
     private func primaryGoalLine(for task: ContextTask) -> String {
-        let mapSummary = task.map.summary
+        let mapSummary = task.currentSummary
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
@@ -544,6 +560,7 @@ final class ContextsStore {
     }
 
     func refresh() async {
+        guard onboardingBatch == nil else { return }
         do {
             let client = try makeClient()
             let snap = try await client.run(["snapshot"], as: AppSnapshot.self)
@@ -690,7 +707,9 @@ final class ContextsStore {
         return try await client.run(args, as: DiscoverSessionsResponse.self)
     }
 
-    func completeOnboardingTasks(defaultMode: GlobalCollectMode, workspaces: [[String: Any]]) async -> [ContextTask] {
+    func completeOnboardingTasks(
+        defaultMode: GlobalCollectMode, workspaces: [[String: Any]], batch: OnboardingBatch? = nil
+    ) async -> [ContextTask] {
         isBusy = true
         defer { isBusy = false }
         return await withLocalMutation {
@@ -701,11 +720,27 @@ final class ContextsStore {
                 ]
                 let jsonStr = try encodeJSON(payload)
                 let client = try makeClient()
-                let res = try await client.run(["complete-onboarding", "--payload-json", jsonStr], as: OnboardingResponse.self)
+                var args = ["complete-onboarding", "--payload-json", jsonStr]
+                if batch != nil { args.append("--progress") }
+                let res = try await client.run(args, as: OnboardingResponse.self) { event in
+                    batch?.update(event)
+                }
+                failedImportPaths = Set(res.failures.compactMap { failure in
+                    guard workspaces.indices.contains(failure.index) else { return nil }
+                    return workspaces[failure.index]["workspace_path"] as? String
+                })
+                batch?.finish(tasks: res.createdTasks, failures: res.failures)
                 snapshot = res.snapshot
                 recordStateTimestamp(from: res.snapshot)
                 return res.createdTasks
             } catch {
+                failedImportPaths = Set(workspaces.compactMap { $0["workspace_path"] as? String })
+                if let batch {
+                    let failures = workspaces.indices.map {
+                        OnboardingFailure(index: $0, stage: batch.event.stage, error: "BridgeError")
+                    }
+                    batch.finish(tasks: [], failures: failures)
+                }
                 errorMessage = error.localizedDescription
                 return []
             }
@@ -741,13 +776,9 @@ final class ContextsStore {
         }
     }
 
-    @discardableResult
-    func importDiscoveredWorkspaces(
-        _ workspaces: [DiscoveredWorkspace],
-        extraFolderPath: String? = nil,
-        sessions: [DiscoveredSession],
-        shockwaveOrigin: CGPoint? = CGPoint(x: 0.24, y: 0.08)
-    ) async -> [ContextTask] {
+    private func workspaceEntries(
+        _ workspaces: [DiscoveredWorkspace], extraFolderPath: String? = nil, sessions: [DiscoveredSession]
+    ) -> [[String: Any]] {
         var entries: [[String: Any]] = []
         var seenPaths: Set<String> = []
 
@@ -782,6 +813,37 @@ final class ContextsStore {
             }
         }
 
+        return entries
+    }
+
+    func startOnboardingBatch(_ workspaces: [DiscoveredWorkspace]) async {
+        guard onboardingBatch == nil, !isBusy else { return }
+        let entries = workspaceEntries(workspaces, sessions: discoveredSessions)
+        guard !entries.isEmpty else { return }
+        onboardingBatch = OnboardingBatch(entries: entries)
+        await runOnboardingBatch()
+    }
+
+    func runOnboardingBatch() async {
+        guard let batch = onboardingBatch, !batch.pending.isEmpty, !isBusy else { return }
+        batch.beginRetry()
+        _ = await completeOnboardingTasks(
+            defaultMode: snapshot?.settings.defaultCollectMode ?? .manual, workspaces: batch.pending, batch: batch
+        )
+    }
+
+    func dismissOnboardingBatch() {
+        onboardingBatch = nil
+    }
+
+    @discardableResult
+    func importDiscoveredWorkspaces(
+        _ workspaces: [DiscoveredWorkspace],
+        extraFolderPath: String? = nil,
+        sessions: [DiscoveredSession],
+        shockwaveOrigin: CGPoint? = CGPoint(x: 0.24, y: 0.08)
+    ) async -> [ContextTask] {
+        let entries = workspaceEntries(workspaces, extraFolderPath: extraFolderPath, sessions: sessions)
         guard !entries.isEmpty else { return [] }
         let mode = snapshot?.settings.defaultCollectMode ?? .manual
         let created = await completeOnboardingTasks(defaultMode: mode, workspaces: entries)
@@ -924,22 +986,41 @@ final class ContextsStore {
         }
     }
 
-    func updateTask(taskId: String, payload: [String: Any]) async {
-        await withLocalMutation {
-            do {
-                let jsonStr = try encodeJSON(payload)
-                let client = try makeClient()
-                let res = try await client.run(["task-update", "--task-id", taskId, "--payload-json", jsonStr], as: TaskMutationResponse.self)
-                snapshot = res.snapshot
-                recordStateTimestamp(from: res.snapshot)
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+    private func displayedPin(for task: ContextTask) -> Bool {
+        if let request = pendingPins[task.id] { return request.pinned }
+        // A full snapshot started before the write can arrive after its acknowledgement.
+        if let saved = confirmedPins[task.id], saved.revision > (task.pinRevision ?? 0) {
+            return saved.pinned
         }
+        return task.isPinned
     }
 
-    func setTaskPinned(taskId: String, pinned: Bool) async {
-        await updateTask(taskId: taskId, payload: ["pinned": pinned])
+    func toggleTaskPin(taskId: String, completion: @escaping (_ pinned: Bool, _ saved: Bool) -> Void) {
+        guard let task = snapshot?.tasks.first(where: { $0.id == taskId }) else { return }
+        let request = PinRequest(pinned: !displayedPin(for: task), completion: completion)
+        // One writer per project. Further clicks immediately replace the desired state.
+        guard pendingPins.updateValue(request, forKey: taskId) == nil else { return }
+        Task {
+            await withLocalMutation {
+                while let next = pendingPins[taskId] {
+                    let saved: Bool
+                    do {
+                        let json = try encodeJSON(["pinned": next.pinned])
+                        let client = try makeClient()
+                        let receipt = try await client.run([
+                            "task-update", "--task-id", taskId, "--payload-json", json, "--pin-only",
+                        ], as: PinReceipt.self)
+                        confirmedPins[taskId] = receipt
+                        saved = receipt.pinned == next.pinned
+                    } catch {
+                        errorMessage = error.localizedDescription
+                        saved = false
+                    }
+                    guard pendingPins[taskId]?.pinned == next.pinned else { continue }
+                    pendingPins.removeValue(forKey: taskId)?.completion(next.pinned, saved)
+                }
+            }
+        }
     }
 
     func latestActivityTimestamp(for task: ContextTask) -> String {
@@ -949,7 +1030,10 @@ final class ContextsStore {
     }
 
     func sortedActiveTasks(mode: ProjectSortMode) -> [ContextTask] {
-        let active = snapshot?.tasks.filter { !$0.archived } ?? []
+        var active = snapshot?.tasks.filter { !$0.archived } ?? []
+        for index in active.indices {
+            active[index].pinned = displayedPin(for: active[index])
+        }
         return active.sorted { a, b in
             if a.isPinned != b.isPinned {
                 return a.isPinned && !b.isPinned
@@ -1093,6 +1177,10 @@ final class ContextsStore {
         preset: ShockwavePreset = .white,
         respectCooldown: Bool = false
     ) {
+        guard ShockwaveSoundPlayer.shared.isPanelVisible else {
+            backgroundWaveToken &+= 1
+            return
+        }
         if respectCooldown,
            let last = lastSubtleShockwaveAt,
            Date().timeIntervalSince(last) < 2.0
@@ -1544,6 +1632,7 @@ final class ContextsStore {
             let hasDirtyChanges = task.dirtySinceCollect
                 || (task.workspaceHealth?.unindexedDocCount ?? 0) > 0
                 || !(task.workspaceHealth?.hasProjectMap ?? true)
+                || task.workspaceHealth?.projectMapOversized == true
             guard hasDirtyChanges else { continue }
 
             let lastSyncDate: Date? = [
@@ -1626,11 +1715,13 @@ struct OKEnvelope: Decodable, Sendable {
 struct OnboardingResponse: Decodable, Sendable {
     let ok: Bool
     let createdTasks: [ContextTask]
+    let failures: [OnboardingFailure]
     let snapshot: AppSnapshot
 
     enum CodingKeys: String, CodingKey {
         case ok
         case createdTasks = "created_tasks"
+        case failures
         case snapshot
     }
 }

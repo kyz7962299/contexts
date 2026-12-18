@@ -1,6 +1,6 @@
 <div align="center">
   <br />
-  <img src="docs/assets/app-icon.png" width="88" height="88" alt="Contexts" />
+  <img src="https://contexts.kylezontheair.com/app-icon.png" width="88" height="88" alt="Contexts" />
   <h1>Contexts</h1>
   <p><strong>你不需要学会怎么写好 Prompt，你只需要 Contexts。</strong></p>
   <p>
@@ -28,21 +28,21 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="website/shots/study.jpg" alt="项目资料分类筛选与实时 FTS5 检索" />
+      <img src="https://contexts.kylezontheair.com/shots/study.jpg" alt="项目资料分类筛选与实时 FTS5 检索" />
       <p><strong>资料与检索</strong><br />按全部 / 收藏 / 人工维护 / AI / 已过时筛选项目资料，支持毫秒级 FTS5 全文检索与 PDF 逐页摘录。</p>
     </td>
     <td width="50%" valign="top">
-      <img src="website/shots/organize.jpg" alt="上下文整洁度评分与本地 Agent 整理" />
+      <img src="https://contexts.kylezontheair.com/shots/organize.jpg" alt="上下文整洁度评分与本地 Agent 整理" />
       <p><strong>整洁度与唤醒整理</strong><br />0–100 分实时评估工作区上下文整洁度，一键无痕调度本机已安装的 Agent CLI 完成梳理。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="website/shots/history.jpg" alt="项目目标变更与演进时间线" />
+      <img src="https://contexts.kylezontheair.com/shots/history.jpg" alt="项目目标变更与演进时间线" />
       <p><strong>目标变更与历程</strong><br />清晰记录目标曾如何调整、每一次取舍发生的时间节点以及紧接着的下一步。</p>
     </td>
     <td width="50%" valign="top">
-      <img src="website/shots/overview.jpg" alt="菜单栏多工作区切换与关联" />
+      <img src="https://contexts.kylezontheair.com/shots/overview.jpg" alt="菜单栏多工作区切换与关联" />
       <p><strong>多项目切换与关联</strong><br />置顶主力项目、关联跨目录参考资料，在菜单栏一键切换不同工作流。</p>
     </td>
   </tr>
@@ -52,7 +52,7 @@
 
 前往直接下载 [`Contexts.dmg`](https://github.com/kyz7962299/contexts/releases/latest/download/Contexts.dmg)（或查看 [Releases](https://github.com/kyz7962299/contexts/releases)），将 `Contexts.app` 拖入 **Applications（应用程序）** 即可。
 
-> **首次打开说明（开源未付费公证）：** 若首次打开弹出「无法验证开发者」，直接双击镜像内的 **macOS 新手指南**，即可一键复制提示词问任意 AI 或按 3 步前往 **系统设置 → 隐私与安全性 → 仍要打开** 放行。
+> **首次打开说明（开源未付费公证）：** 若首次打开弹出「无法验证开发者」，直接双击镜像内的 **指南 Guide**，即可一键复制提示词问任意 AI 或按 3 步前往 **系统设置 → 隐私与安全性 → 仍要打开** 放行。
 
 > [!NOTE]
 > **macOS 26 兼容性说明**  
@@ -68,14 +68,18 @@
 ./bin/ctxs search "关键词"
 ./bin/ctxs read <item_id>
 
-# 2. 本地打包正式版 .app 或 .dmg（Apple Silicon）
+# 2. 本地构建独立编号的 Beta，或打包正式版 .app 和 .dmg（Apple Silicon）
+bash scripts/build_app.sh --beta
 CONTEXTS_REGISTER_APP=0 bash scripts/build_app.sh
 CONTEXTS_REGISTER_APP=0 bash scripts/build_dmg.sh
 
-# 3. 运行单元测试与本地官网预览
+# 3. 运行单元测试
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -v
-python3 website/preview.py
 ```
+
+日常测试用 `--beta`，构建成功后自动递增编号，数据保存在 `~/.contexts-beta`。正式版读取 `VERSION`，格式为 `主版本.次版本.修订号+构建号`。一批修复准备发布时运行一次 `python3 scripts/version.py --bump patch`，发布新功能时用 `minor`。命令只改版本文件。
+
+发布应用内更新时，将 `CONTEXTS_UPDATE_KEY` 设为更新签名私钥的路径，构建 DMG，再把 `Contexts.dmg.signature` 的两行内容完整追加到 GitHub 发布说明。标签须与应用短版本一致。更新器只接受短版本和构建号都更高的更新。
 
 ## 仓库结构
 
@@ -86,9 +90,8 @@ python3 website/preview.py
 | [`skills/contexts/`](skills/contexts/) 与 [`bin/ctxs`](bin/ctxs) | 跨 Agent CLI 唯一入口（`ls`、`show`、`search`、`read`、`collect`）与轻量 Skill。 |
 | [`native/`](native/) | `pdf_text.swift`（打包为 `Contents/Helpers/contexts-pdf`），基于 PDFKit 提取逐页原文本。 |
 | [`scripts/`](scripts/) | 应用与 DMG 构建脚本（`build_app.sh`、`build_dmg.sh`）、离线新手指南页、桌面桥接与演示注入脚本。 |
-| [`website/`](website/) | 中英双语产品官网（Apple G² 超椭圆、[Liquid Glass UI](https://liquidglass.onemorethink.dev/docs) 与本地预览服务器）。 |
 | [`tests/`](tests/) | Python `unittest` 测试集，覆盖存储隔离、FTS5 检索、工作区索引与多格式剥壳提取。 |
 
 ## 致谢与授权
 
-UI 控件、品牌图标及音效署名请见 [`website/credits.html`](website/credits.html)、[`website/glass/LICENSE.txt`](website/glass/LICENSE.txt) 与 [`website/providers/ATTRIBUTION.md`](website/providers/ATTRIBUTION.md)。
+品牌图标及音效署名请见 [`app/Resources/ProviderIcons/ATTRIBUTION.md`](app/Resources/ProviderIcons/ATTRIBUTION.md) 与 [官网致谢页](https://contexts.kylezontheair.com/credits.html)。
