@@ -293,7 +293,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var resignTask: Task<Void, Never>?
     private var lastPopoverCloseTime: TimeInterval = 0
     private var currentPrimaryHeight: CGFloat = 380
-    private var currentActivityHeight: CGFloat = 260
+    private var currentActivityHeight: CGFloat = 210
     private var pendingPrimaryResizeWorkItem: DispatchWorkItem?
     private var isSwitchingDemoLanguage = false
 
@@ -426,9 +426,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         currentActivityHeight = clamped
         let nextSize = NSSize(width: 350, height: clamped)
         guard let activityPopover else { return }
-        if activityPopover.isShown {
+        if activityPopover.isShown && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.26
+                ctx.duration = CollaborationDisclosureStyle.duration
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
                 ctx.allowsImplicitAnimation = true
                 activityPopover.contentSize = nextSize
@@ -714,6 +714,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private func openRecentActivityPopover() {
         guard let button = statusItem.button else { return }
         if activityPopover == nil {
+            currentActivityHeight = RecentCollaborationPopoverView.initialHeight(for: store.recentActivities)
             let pop = NSPopover()
             pop.animates = true
             pop.behavior = .transient

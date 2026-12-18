@@ -2100,8 +2100,13 @@ struct RecentCollaborationPopoverView: View {
     var onIdealHeightChange: ((CGFloat) -> Void)? = nil
 
     @State private var selectedClient: String? = nil
-    @State private var contentHeight: CGFloat = 210
-    @State private var headerHeight: CGFloat = 48
+    @State private var contentHeight: CGFloat = 0
+
+    static func initialHeight(for events: [ActivityEvent]) -> CGFloat {
+        // Two compact rows fit the minimum. Five already fill the scroll viewport.
+        let extraRows = max(0, CollaborationGroup.grouped(events).count - 2)
+        return min(210 + CGFloat(extraRows) * 80, 420)
+    }
 
     private func displayClientName(_ raw: String) -> String {
         let clean = ActivityEvent.clientKey(raw)
@@ -2150,6 +2155,67 @@ struct RecentCollaborationPopoverView: View {
         }
     }
 
+    private func summary(for group: CollaborationGroup) -> some View {
+        let event = group.latest
+        let multiple = group.events.count > 1
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(verbatim: displayClientName(event.client))
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(1)
+                Text(verbatim: multiple
+                     ? String(format: locale.text("%lld 次操作"), group.events.count)
+                     : plainActionLabel(for: event.command))
+                    .font(.footnote.weight(.medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(.primary.opacity(0.07), in: .capsule)
+                Spacer(minLength: 2)
+                Text(verbatim: ContextDateFormatter.relativeDateTime(for: event.at, locale: locale))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+
+            Text(verbatim: multiple ? actionCounts(group) : locale.localizeActivitySummary(event.summary))
+                .font(.callout)
+                .lineLimit(multiple ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 5) {
+                Image(systemName: AppSymbols.folder)
+                    .font(.caption)
+                    .accessibilityHidden(true)
+                Text(verbatim: group.projectTitle.isEmpty ? locale.text("全局") : group.projectTitle)
+                    .font(.footnote)
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func activityRow(_ group: CollaborationGroup) -> some View {
+        if group.events.count > 1 {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(group.events) { event in
+                        Text(verbatim: locale.localizeActivitySummary(event.summary))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            } label: {
+                summary(for: group)
+            }
+            .disclosureGroupStyle(CollaborationDisclosureStyle())
+        } else {
+            summary(for: group)
+        }
+    }
+
     var body: some View {
         let items = displayedActivities
         let targetHeight: CGFloat = items.isEmpty ? 210 : min(max(ceil(contentHeight), 210), 420)
@@ -2166,69 +2232,17 @@ struct RecentCollaborationPopoverView: View {
                     )
                     .frame(maxWidth: .infinity, minHeight: max(120, 210 - headerReserve - 18), alignment: .center)
                 } else {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, group in
-                            let ev = group.latest
-                            if idx > 0 {
-                                Divider()
-                                    .opacity(0.24)
-                                    .padding(.horizontal, 4)
-                            }
-
-                            VStack(alignment: .leading, spacing: 5) {
-                                HStack(spacing: 6) {
-                                    Text(verbatim: displayClientName(ev.client))
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.primary)
-
-                                    Text(verbatim: group.events.count == 1
-                                         ? plainActionLabel(for: ev.command)
-                                         : String(format: locale.text("%lld 次操作"), group.events.count))
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(.primary.opacity(0.08), in: .capsule)
-
-                                    Spacer()
-
-                                    Text(verbatim: ContextDateFormatter.relativeDateTime(for: ev.at, locale: locale))
-                                        .font(.footnote.monospacedDigit())
-                                        .foregroundStyle(.primary)
-                                }
-
-                                if group.events.count > 1 {
-                                    DisclosureGroup {
-                                        ForEach(group.events) { event in
-                                            Text(verbatim: locale.localizeActivitySummary(event.summary))
-                                                .font(.footnote)
-                                                .frame(maxWidth: .infinity, alignment: .leading)
-                                                .padding(.vertical, 2)
-                                        }
-                                    } label: {
-                                        Text(verbatim: actionCounts(group))
-                                            .font(.callout)
+                    // At most 15 groups. Measure their real heights even below the viewport.
+                    VStack(alignment: .leading, spacing: 20) {
+                        ForEach(items) { group in
+                            activityRow(group)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                                .overlay(alignment: .top) {
+                                    if group.id != items.first?.id {
+                                        Divider().opacity(0.35).offset(y: -10)
                                     }
-                                } else {
-                                    Text(verbatim: locale.localizeActivitySummary(ev.summary))
-                                        .font(.callout)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
                                 }
-
-                                HStack(spacing: 5) {
-                                    Image(systemName: AppSymbols.folder)
-                                        .font(.caption)
-                                        .foregroundStyle(.primary)
-                                    Text(verbatim: group.projectTitle.isEmpty ? locale.text("全局") : group.projectTitle)
-                                        .font(.footnote)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
@@ -2243,14 +2257,11 @@ struct RecentCollaborationPopoverView: View {
                 bottomClearHeight: 0,
                 bottomFeather: 30
             )
-            .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { h in
-                guard !items.isEmpty else { return }
-                let total = h
-                DispatchQueue.main.async {
-                    if h > 60 && abs(contentHeight - total) >= 1.5 {
-                        contentHeight = total
-                    }
-                }
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                // One point above the cap distinguishes scrolling from an exact fit.
+                min(max(ceil(geometry.size.height), 210), 421)
+            } action: { height in
+                contentHeight = height
             }
         }
         .scrollIndicators(.never)
@@ -2260,15 +2271,9 @@ struct RecentCollaborationPopoverView: View {
         }
         .frame(width: 350, height: onIdealHeightChange == nil ? targetHeight : nil)
         .frame(minHeight: 200, maxHeight: onIdealHeightChange == nil ? targetHeight : .infinity)
-        .onAppear {
-            DispatchQueue.main.async {
-                onIdealHeightChange?(targetHeight)
-            }
-        }
-        .onChange(of: targetHeight) { _, next in
-            DispatchQueue.main.async {
-                onIdealHeightChange?(next)
-            }
+        .onChange(of: contentHeight) {
+            guard let onIdealHeightChange else { return }
+            DispatchQueue.main.async { onIdealHeightChange(targetHeight) }
         }
     }
 
@@ -2327,13 +2332,6 @@ struct RecentCollaborationPopoverView: View {
         .padding(.trailing, 10)
         .padding(.top, availableClients.isEmpty ? 14 : 10)
         .padding(.bottom, 6)
-        .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { h in
-            DispatchQueue.main.async {
-                if h > 28 && abs(headerHeight - h) >= 1.0 {
-                    headerHeight = h
-                }
-            }
-        }
     }
 }
 
