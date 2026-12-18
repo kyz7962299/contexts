@@ -129,11 +129,20 @@ fi
 /usr/bin/SetFile -a E "$MOUNT_DIR/$GUIDE_NAME"
 
 if [ "$SKIP_FINDER_LAYOUT" != "1" ]; then
-  /usr/bin/osascript - "$MOUNT_DIR" "$APP_BASENAME" "$GUIDE_NAME" <<'APPLESCRIPT'
+  read -r -a layout < "$ASSETS_DIR/layout.txt"
+  /usr/bin/osascript - "$MOUNT_DIR" "$APP_BASENAME" "$GUIDE_NAME" "${layout[@]}" <<'APPLESCRIPT'
 on run argv
   set mountPath to item 1 of argv
   set appName to item 2 of argv
   set guideName to item 3 of argv
+  set contentWidth to item 4 of argv as integer
+  set contentHeight to item 5 of argv as integer
+  set iconSide to item 6 of argv as integer
+  set appX to item 7 of argv as integer
+  set folderX to item 8 of argv as integer
+  set rowY to item 9 of argv as integer
+  set guideX to item 10 of argv as integer
+  set guideY to item 11 of argv as integer
 
   set mountAlias to (POSIX file mountPath) as alias
   set bgAlias to (POSIX file (mountPath & "/.background/background.tiff")) as alias
@@ -146,16 +155,16 @@ on run argv
     set current view of dmgWindow to icon view
     set toolbar visible of dmgWindow to false
     set statusbar visible of dmgWindow to false
-    set the bounds of dmgWindow to {180, 160, 780, 592}
+    -- The 32 pt title bar affects window bounds only, not icon coordinates.
+    set the bounds of dmgWindow to {180, 160, 180 + contentWidth, 160 + contentHeight + 32}
     set viewOptions to the icon view options of dmgWindow
     set arrangement of viewOptions to not arranged
-    set icon size of viewOptions to 104
+    set icon size of viewOptions to iconSide
     set text size of viewOptions to 12
     set background picture of viewOptions to bgAlias
-    -- Finder offsets icon centers by 32 pt from these stored positions.
-    set position of item appName of dmgContainer to {166, 104}
-    set position of item "Applications" of dmgContainer to {434, 104}
-    set position of item guideName of dmgContainer to {512, 268}
+    set position of item appName of dmgContainer to {appX, rowY}
+    set position of item "Applications" of dmgContainer to {folderX, rowY}
+    set position of item guideName of dmgContainer to {guideX, guideY}
     update dmgContainer without registering applications
     delay 2
     close dmgWindow

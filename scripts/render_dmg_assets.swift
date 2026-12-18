@@ -97,105 +97,82 @@ private func drawText(
         .draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading])
 }
 
-private func drawBackground(cg: CGContext, size: NSSize) throws {
-    let h = size.height
-    let w = size.width
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
+// Finder's icon positions are measured from the content edge, below the title bar.
+private enum Layout {
+    static let canvas = NSSize(width: 520, height: 332)
+    static let iconSize: CGFloat = 104
+    static let app = CGPoint(x: 140, y: 90)
+    static let applications = CGPoint(x: canvas.width - app.x, y: app.y)
+    static let guide = CGPoint(x: 426, y: 230)
+    static let dividerY: CGFloat = 200
 
-    // Upper drag stage (topY 0..240): calm neutral Apple silver-white
-    let stageRect = topRect(0, 0, w, 240, canvasHeight: h)
-    cg.saveGState()
-    cg.clip(to: stageRect)
-    let stageColors = [
-        NSColor(srgbRed: 0.965, green: 0.965, blue: 0.973, alpha: 1).cgColor,
-        NSColor(srgbRed: 0.949, green: 0.949, blue: 0.961, alpha: 1).cgColor,
-    ] as CFArray
-    if let grad = CGGradient(colorsSpace: colorSpace, colors: stageColors, locations: [0.0, 1.0]) {
-        cg.drawLinearGradient(
-            grad,
-            start: CGPoint(x: 0, y: stageRect.maxY),
-            end: CGPoint(x: 0, y: stageRect.minY),
-            options: []
-        )
+    static var finderArguments: String {
+        [canvas.width, canvas.height, iconSize, app.x, applications.x, app.y, guide.x, guide.y]
+            .map { String(Int($0)) }.joined(separator: " ") + "\n"
     }
-    cg.restoreGState()
+}
 
-    let ink = NSColor(srgbRed: 0.22, green: 0.22, blue: 0.24, alpha: 1)
-    let muted = NSColor(srgbRed: 0.36, green: 0.36, blue: 0.38, alpha: 1)
+private func drawBackground(cg: CGContext, size: NSSize) throws {
+    let w = size.width
+    let h = size.height
+    let white = NSColor(srgbRed: 0.989, green: 0.991, blue: 1, alpha: 1)
+    cg.setFillColor(white.cgColor)
+    cg.fill(CGRect(origin: .zero, size: size))
+
+    // A soft reflection of the Applications folder fades into the paper.
+    let blue = NSColor(srgbRed: 0.49, green: 0.78, blue: 1, alpha: 1)
+    if let glow = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+        blue.withAlphaComponent(0.22).cgColor, blue.withAlphaComponent(0).cgColor
+    ] as CFArray, locations: nil) {
+        let origin = CGPoint(x: Layout.applications.x, y: h + 36)
+        cg.drawRadialGradient(glow, startCenter: origin, startRadius: 0,
+                              endCenter: origin, endRadius: 306, options: [])
+    }
+
+    let arrow = try configuredSymbol("arrow.right", pointSize: 28, weight: .medium,
+                                     color: NSColor(srgbRed: 0.55, green: 0.61, blue: 0.69, alpha: 1))
+    arrow.draw(in: topRect((w - arrow.size.width) / 2, Layout.app.y - arrow.size.height / 2,
+                           arrow.size.width, arrow.size.height, canvasHeight: h))
+
+    let inset: CGFloat = 36
+    cg.setFillColor(NSColor.black.withAlphaComponent(0.10).cgColor)
+    cg.fill(topRect(inset, Layout.dividerY, w - 2 * inset, 1, canvasHeight: h))
+    let midY = (Layout.dividerY + h) / 2
+    let textWidth = Layout.guide.x - Layout.iconSize / 2 - inset
     drawText(
-        "将 Contexts 拖到「应用程序」",
-        in: topRect(0, 24, w, 23, canvasHeight: h),
-        font: .systemFont(ofSize: 16, weight: .medium), color: ink, alignment: .center
-    )
-    drawText(
-        "Drag Contexts to Applications",
-        in: topRect(0, 48, w, 20, canvasHeight: h),
-        font: .systemFont(ofSize: 14), color: muted, alignment: .center
-    )
-
-    // Finder places the icon center 32 pt below the stored y coordinate.
-    let arrow = try configuredSymbol(
-        "arrow.right",
-        pointSize: 24,
-        weight: .light,
-        color: NSColor(srgbRed: 0.682, green: 0.682, blue: 0.706, alpha: 1)
-    )
-    let arrowSize = arrow.size
-    arrow.draw(
-        in: topRect(
-            (w - arrowSize.width) / 2,
-            136 - arrowSize.height / 2,
-            arrowSize.width,
-            arrowSize.height,
-            canvasHeight: h
-        )
-    )
-
-    // Quiet bottom strip (topY 240..400) with 1pt hairline divider
-    let footerRect = topRect(0, 240, w, h - 240, canvasHeight: h)
-    cg.saveGState()
-    cg.setFillColor(NSColor(srgbRed: 0.925, green: 0.925, blue: 0.937, alpha: 1).cgColor)
-    cg.fill(footerRect)
-    cg.restoreGState()
-
-    cg.saveGState()
-    cg.setStrokeColor(NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.08).cgColor)
-    cg.setLineWidth(1.0)
-    let dividerY = h - 240.5
-    cg.move(to: CGPoint(x: 0, y: dividerY))
-    cg.addLine(to: CGPoint(x: w, y: dividerY))
-    cg.strokePath()
-    cg.restoreGState()
-
-    drawText(
-        "如果 macOS 提示无法验证 Contexts，请打开右侧指南。",
-        in: topRect(30, 298, 406, 22, canvasHeight: h),
-        font: .systemFont(ofSize: 13.5, weight: .medium), color: ink
+        "打不开 Contexts？请双击指南",
+        in: topRect(inset, midY - 22, textWidth, 21, canvasHeight: h),
+        font: .systemFont(ofSize: 14, weight: .medium),
+        color: NSColor(srgbRed: 0.18, green: 0.19, blue: 0.22, alpha: 1)
     )
     drawText(
-        "If macOS can’t verify Contexts, open the guide on the right.",
-        in: topRect(30, 322, 406, 20, canvasHeight: h),
-        font: .systemFont(ofSize: 13), color: muted
+        "Can’t open Contexts? Double-click the guide.",
+        in: topRect(inset, midY + 3, textWidth, 20, canvasHeight: h),
+        font: .systemFont(ofSize: 13),
+        color: NSColor(srgbRed: 0.37, green: 0.39, blue: 0.43, alpha: 1)
     )
 }
 
 private func drawGuideIcon(cg: CGContext, size: NSSize) throws {
     cg.clear(CGRect(origin: .zero, size: size))
+    // Finder uses one icon size for all files. Keep Help small and close to its label.
+    let scale = size.width / Layout.iconSize
+    cg.scaleBy(x: scale, y: scale)
+    let disc = CGRect(x: 30, y: 5, width: 44, height: 44)
+    cg.saveGState()
+    cg.setShadow(offset: CGSize(width: 0, height: -1.5 * scale), blur: 3 * scale,
+                 color: NSColor.black.withAlphaComponent(0.13).cgColor)
+    cg.setFillColor(NSColor.white.cgColor)
+    cg.fillEllipse(in: disc)
+    cg.restoreGState()
+    cg.setStrokeColor(NSColor.black.withAlphaComponent(0.10).cgColor)
+    cg.setLineWidth(0.6)
+    cg.strokeEllipse(in: disc)
 
-    let symbol = try configuredSymbol(
-        "questionmark.text.page",
-        pointSize: 205,
-        weight: .regular,
-        color: NSColor(srgbRed: 0.34, green: 0.34, blue: 0.37, alpha: 1)
-    )
-    let symSize = symbol.size
-    let target = CGRect(
-        x: (size.width - symSize.width) / 2,
-        y: (size.height - symSize.height) / 2 - 48,
-        width: symSize.width,
-        height: symSize.height
-    )
-    symbol.draw(in: target)
+    let mark = try configuredSymbol("questionmark", pointSize: 24, weight: .semibold,
+                                    color: NSColor(srgbRed: 0.05, green: 0.47, blue: 0.97, alpha: 1))
+    mark.draw(in: CGRect(x: disc.midX - mark.size.width / 2, y: disc.midY - mark.size.height / 2,
+                         width: mark.size.width, height: mark.size.height))
 }
 
 private func drawPreviewComposite(cg: CGContext, size: NSSize, appPath: String) throws {
@@ -208,20 +185,21 @@ private func drawPreviewComposite(cg: CGContext, size: NSSize, appPath: String) 
         throw RenderError.bitmapCreationFailed
     }
 
-    let appIcon = NSWorkspace.shared.icon(forFile: appPath)
+    let appIcon = NSWorkspace.shared.icon(forFile: URL(filePath: appPath).path)
     let appsFolderIcon = NSWorkspace.shared.icon(forFile: "/Applications")
     let h = size.height
 
-    let items: [(image: NSImage, cx: CGFloat, cyTop: CGFloat, label: String)] = [
-        (appIcon, 166, 136, URL(filePath: appPath).deletingPathExtension().lastPathComponent),
-        (appsFolderIcon, 434, 136, "Applications"),
-        (guideImage, 512, 300, "指南 Guide"),
+    let items: [(image: NSImage, center: CGPoint, label: String)] = [
+        (appIcon, Layout.app, URL(filePath: appPath).deletingPathExtension().lastPathComponent),
+        (appsFolderIcon, Layout.applications, "Applications"),
+        (guideImage, Layout.guide, "指南 Guide"),
     ]
 
+    let side = Layout.iconSize
     for item in items {
-        let iconRect = topRect(item.cx - 52, item.cyTop - 52, 104, 104, canvasHeight: h)
+        let iconRect = topRect(item.center.x - side / 2, item.center.y - side / 2, side, side, canvasHeight: h)
         item.image.draw(in: iconRect)
-        let labelRect = topRect(item.cx - 72, item.cyTop + 60, 144, 20, canvasHeight: h)
+        let labelRect = topRect(item.center.x - 72, item.center.y + side / 2 + 9, 144, 20, canvasHeight: h)
         drawText(
             item.label,
             in: labelRect,
@@ -238,7 +216,9 @@ private func main() throws {
         throw RenderError.usage("Usage: render_dmg_assets.swift --out <dir> | --apply-icon <icon.png> <target> | --preview-composite <app_path> <out_png>")
     }
 
-    let canvasSize = NSSize(width: 600, height: 400)
+    let canvasSize = Layout.canvas
+    let width = Int(canvasSize.width)
+    let height = Int(canvasSize.height)
 
     switch mode {
     case "--out":
@@ -248,10 +228,10 @@ private func main() throws {
         let outDir = URL(filePath: args[1], directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
-        let bg1x = try renderBitmap(pixelWidth: 600, pixelHeight: 400, pointSize: canvasSize) { cg in
+        let bg1x = try renderBitmap(pixelWidth: width, pixelHeight: height, pointSize: canvasSize) { cg in
             try drawBackground(cg: cg, size: canvasSize)
         }
-        let bg2x = try renderBitmap(pixelWidth: 1200, pixelHeight: 800, pointSize: canvasSize) { cg in
+        let bg2x = try renderBitmap(pixelWidth: width * 2, pixelHeight: height * 2, pointSize: canvasSize) { cg in
             try drawBackground(cg: cg, size: canvasSize)
         }
         let iconSize = NSSize(width: 512, height: 512)
@@ -259,6 +239,7 @@ private func main() throws {
             try drawGuideIcon(cg: cg, size: iconSize)
         }
 
+        try Layout.finderArguments.write(to: outDir.appending(path: "layout.txt"), atomically: true, encoding: .utf8)
         try bg1x.write(to: outDir.appending(path: "background@1x.png"))
         try bg2x.write(to: outDir.appending(path: "background@2x.png"))
         try guideIcon.write(to: outDir.appending(path: "guide_icon.png"))
@@ -269,7 +250,7 @@ private func main() throws {
         }
         let outURL = URL(filePath: args[2], directoryHint: .notDirectory)
         try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let composite = try renderBitmap(pixelWidth: 1200, pixelHeight: 800, pointSize: canvasSize) { cg in
+        let composite = try renderBitmap(pixelWidth: width * 2, pixelHeight: height * 2, pointSize: canvasSize) { cg in
             try drawPreviewComposite(cg: cg, size: canvasSize, appPath: args[1])
         }
         try composite.write(to: outURL)
