@@ -2580,6 +2580,7 @@ struct NewProjectPopoverView: View {
     @AppStorage(MenuBarState.localSessionScanAuthorizedKey) private var localSessionScanAuthorized = false
 
     @State private var workspacePath = ""
+    @State private var outsideReleaseMonitor: Any?
     @State private var submitting = false
     @State private var committed = false
     @State private var errorHint: String? = nil
@@ -2638,6 +2639,7 @@ struct NewProjectPopoverView: View {
         }
         .onAppear {
             if showRecentWorkspaces {
+                monitorOutsideRelease()
                 let count = min(visibleUnlinkedWorkspaces.count, 20)
                 if count > 0 {
                     let est: CGFloat = 198 + CGFloat(count) * 53
@@ -2650,19 +2652,19 @@ struct NewProjectPopoverView: View {
                 onIdealHeightChange?(frameHeight)
             }
         }
+        .onDisappear {
+            if let outsideReleaseMonitor {
+                NSEvent.removeMonitor(outsideReleaseMonitor)
+                self.outsideReleaseMonitor = nil
+            }
+        }
         .onChange(of: frameHeight) { _, next in
             DispatchQueue.main.async {
                 onIdealHeightChange?(next)
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let first = urls.first else { return false }
-            NSApp.activate()
-            MenuBarState.resignTextFocus()
-            let folderURL = first.hasDirectoryPath ? first : first.deletingLastPathComponent()
-            workspacePath = folderURL.path(percentEncoded: false)
-            errorHint = nil
-            return true
+            acceptProjectDrop(urls)
         } isTargeted: { targeted in
             isDropTargeted = targeted
         }
@@ -2675,6 +2677,28 @@ struct NewProjectPopoverView: View {
             }
             return .handled
         }
+    }
+
+    private func monitorOutsideRelease() {
+        // A Finder drag starts with an outside mouse-down. Only dismiss after
+        // release, and never over the destination receiving the URL.
+        guard state.isAddingProjectInDrawer, outsideReleaseMonitor == nil else { return }
+        outsideReleaseMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseUp, .rightMouseUp, .otherMouseUp]
+        ) { [weak state = state] _ in
+            state?.dismissProjectDrawerIfOutside(NSEvent.mouseLocation)
+        }
+    }
+
+    private func acceptProjectDrop(_ urls: [URL]) -> Bool {
+        guard let first = urls.first, first.isFileURL else { return false }
+        let isFolder = (try? first.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? first.hasDirectoryPath
+        NSApp.activate()
+        MenuBarState.resignTextFocus()
+        let folderURL = isFolder ? first : first.deletingLastPathComponent()
+        workspacePath = folderURL.path
+        errorHint = nil
+        return true
     }
 
     private var recentWorkspacesScrollBody: some View {
@@ -3314,7 +3338,6 @@ struct ProjectsListPopoverView: View {
     @Bindable var state: MenuBarState
     var onIdealHeightChange: ((CGFloat) -> Void)? = nil
 
-    @State private var showNewProject = false
     @State private var contentHeight: CGFloat = 220
     @State private var headerHeight: CGFloat = 50
     @State private var newProjectHeight: CGFloat = 220
@@ -3326,7 +3349,7 @@ struct ProjectsListPopoverView: View {
     }
 
     private var activeHeight: CGFloat {
-        if showNewProject {
+        if state.isAddingProjectInDrawer {
             return newProjectHeight
         }
         return min(max(ceil(contentHeight), 180), 340)
@@ -3336,7 +3359,7 @@ struct ProjectsListPopoverView: View {
         let tasks = displayedTasks
         let overflows = contentHeight > 340
 
-        PopoverPushContainer(showingDetail: showNewProject) {
+        PopoverPushContainer(showingDetail: state.isAddingProjectInDrawer) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 10) {
                     if tasks.isEmpty {
@@ -3388,7 +3411,7 @@ struct ProjectsListPopoverView: View {
                 showRecentWorkspaces: true,
                 onBack: {
                     withAnimation(.easeInOut(duration: 0.22)) {
-                        showNewProject = false
+                        state.isAddingProjectInDrawer = false
                     }
                 },
                 onIdealHeightChange: { h in
@@ -3441,7 +3464,7 @@ struct ProjectsListPopoverView: View {
                 MenuBarState.resignTextFocus()
                 newProjectHeight = min(max(ceil(contentHeight), 180), 340)
                 withAnimation(.easeInOut(duration: 0.22)) {
-                    showNewProject = true
+                    state.isAddingProjectInDrawer = true
                 }
             } label: {
                 Label(locale.text("新接入"), systemImage: "plus")

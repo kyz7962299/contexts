@@ -401,6 +401,7 @@ struct MenuBarPrimaryView: View {
                         arrowEdge: .bottom,
                         width: 412,
                         initialHeight: 280,
+                        interactiveDismissDisabled: state.isAddingProjectInDrawer,
                         anchorState: state
                     ) { onIdealHeightChange in
                         ProjectsListPopoverView(
@@ -445,7 +446,7 @@ struct MenuBarPrimaryView: View {
             surfaceBackgroundColor: .clear
         )
         .dropDestination(for: URL.self) { urls, location in
-            guard !urls.isEmpty else { return false }
+            guard !state.isAddingProjectInDrawer, !urls.isEmpty else { return false }
             let scope = currentTask?.id ?? "global"
             store.triggerDropShockwave(at: location, in: CGSize(width: pageWidth, height: desiredPopoverHeight))
             Task {
@@ -454,7 +455,7 @@ struct MenuBarPrimaryView: View {
             }
             return true
         } isTargeted: { targeted in
-            isDropTargeted = targeted
+            isDropTargeted = targeted && !state.isAddingProjectInDrawer
         }
         .onAppear {
             configureSwipeCoordinator()

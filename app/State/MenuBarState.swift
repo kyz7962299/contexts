@@ -72,7 +72,14 @@ final class MenuBarState {
             }
         }
     }
-    var activePopover: AnchoredPopoverTarget?
+    var activePopover: AnchoredPopoverTarget? {
+        didSet {
+            if oldValue == .projectsDrawer && activePopover != .projectsDrawer {
+                isAddingProjectInDrawer = false
+            }
+        }
+    }
+    var isAddingProjectInDrawer = false
     var isGoalHoverPopoverPresented = false
     var isPresentingModalPanel = false
     var searchText = ""
@@ -188,6 +195,12 @@ final class MenuBarState {
             guard !Task.isCancelled, let self else { return }
             self.activePopover = target
         }
+    }
+
+    func dismissProjectDrawerIfOutside(_ location: NSPoint) {
+        guard isAddingProjectInDrawer, let window = activeSecondaryAnchorView?.window,
+              !window.frame.contains(location) else { return }
+        notePopoverDismissed(.projectsDrawer)
     }
 
     func notePopoverDismissed(_ target: AnchoredPopoverTarget) {
