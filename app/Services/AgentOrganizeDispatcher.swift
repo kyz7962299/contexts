@@ -272,7 +272,7 @@ enum AgentOrganizeDispatcher: Sendable {
 
     static func organizePrompt(workspacePath: String, locale: Locale = .current) -> String {
         String(
-            format: locale.text("请在工作区 %@ 整理上下文。先合并执行 ctxs show --cwd \"$PWD\" 和读取 .contexts/INDEX.md、现有 PROJECT_MAP.md。以最新目标和已确认的判断为准。仅在关键依据缺失时定向检索、分段读取，避免遍历全部资料和会话。\n1. 增量更新 PROJECT_MAP.md，保留手改内容，控制在 150 行以内。保留项目目标、关键判断与取舍、项目历程（3–5 条里程碑）和下一步（1–3 条短列表）。超限时先把详细历程、长期理念分别追加到已有归档或 product/HISTORY.md、product/PHILOSOPHY.md，去重并核对原文已保留，再将对应段落精简为摘要和链接。\n2. 通过 ctxs collect <show 返回的任务 ID> 从标准输入提交 JSON。map_summary 首行仅写一句核心交付目标，必要时另附 1–2 行约束。add_memories 仅补充有原文依据且不重复的关键取舍，合计保留 3–5 条，证据不足可少写。核对写入结果后结束。"),
+            format: locale.text("请在工作区 %@ 整理上下文。先合并执行 ctxs show --cwd \"$PWD\" 和读取 .contexts/INDEX.md、现有 PROJECT_MAP.md。以最新目标和已确认的判断为准。仅在关键依据缺失时定向检索、分段读取，避免遍历全部资料和会话。\n1. 增量更新 PROJECT_MAP.md，保留手改内容，控制在 150 行以内。保留项目目标、关键判断与取舍、项目历程（3–5 条里程碑）和下一步（1–3 条短列表）。超限时先把详细历程、长期理念分别追加到已有归档或 product/HISTORY.md、product/PHILOSOPHY.md，去重并核对原文已保留，再将对应段落精简为摘要和链接。\n2. 通过 ctxs collect <show 返回的任务 ID> 从标准输入提交 JSON。map_summary 首行仅写一句核心交付目标，必要时另附 1–2 行约束。add_memories 仅补充有原文依据且不重复的关键取舍，合计保留 3–5 条，证据不足可少写。每条用 title 写可独立读懂的短结论（约 8–20 个汉字），用 content 写完整判断和依据。已有判断如缺标题，可用 ctxs memory-update <任务 ID> <判断 ID> --title 补写短结论，保留正文，不重复新增。核对写入结果后结束。"),
             workspacePath
         )
     }
@@ -615,11 +615,12 @@ enum AgentOrganizeDispatcher: Sendable {
         contextsHome: String,
         ephemeralSessionId: String? = nil
     ) -> [String] {
+        let options = OrganizeModelOptions(client: choice).arguments()
         switch choice {
         case .antigravity:
-            return ["-p", prompt, "--mode", "auto", "--dangerously-skip-permissions", "--output-format", "stream-json", "--print-timeout", "0s"]
+            return options + ["-p", prompt, "--mode", "auto", "--dangerously-skip-permissions", "--output-format", "stream-json", "--print-timeout", "0s"]
         case .claude:
-            var args = ["-p", prompt, "--permission-mode", "acceptEdits", "--no-session-persistence"]
+            var args = options + ["-p", prompt, "--permission-mode", "acceptEdits", "--no-session-persistence"]
             if let sessionId = ephemeralSessionId, !sessionId.isEmpty {
                 args.append(contentsOf: ["--session-id", sessionId])
             }
@@ -629,10 +630,11 @@ enum AgentOrganizeDispatcher: Sendable {
             if !contextsHome.isEmpty {
                 args.append(contentsOf: ["--add-dir", contextsHome])
             }
+            args += options
             args.append(prompt)
             return args
         case .pi:
-            return ["-p", "--no-session", prompt]
+            return options + ["-p", "--no-session", prompt]
         case .codebuddy:
             return ["-p", prompt, "--no-session-persistence", "-y"]
         case .opencode:

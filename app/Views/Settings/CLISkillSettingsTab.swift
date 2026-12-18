@@ -17,7 +17,37 @@ struct CLISkillSettingsTab: View {
     }
 
     var body: some View {
+        let selected = OrganizeAgentChoice(rawValue: organizeChoiceRaw) ?? .auto
+        let automatic = AgentOrganizeDispatcher.resolvedTarget(forChoice: .auto, available: availableCLIs)
+        let client = selected == .auto ? automatic?.choice ?? .auto : selected
+        let options = OrganizeModelOptions(client: client)
         Form {
+            Section {
+                Picker(locale.text("整理执行客户端"), selection: $organizeChoiceRaw) {
+                    let suffix = automatic.map { " · " + $0.clientName } ?? ""
+                    Text(verbatim: locale.text("自动选择") + suffix).tag(OrganizeAgentChoice.auto.rawValue)
+                    ForEach(OrganizeAgentChoice.selectableChoices(available: availableCLIs, selected: selected)) { choice in
+                        let status = availableCLIs.first { $0.choice == choice }?.readiness ?? .notInstalled
+                        Text(verbatim: "\(choice.clientDisplayName) (\(locale.text(status.labelKey)))")
+                            .tag(choice.rawValue)
+                    }
+                }
+                if !options.effortLevels.isEmpty {
+                    OrganizeModelSettings(
+                        options: options,
+                        executable: availableCLIs.first { $0.choice == client }?.executableURL
+                    )
+                    .id(client)
+                }
+            } header: {
+                Text(locale.text("一键整理默认 Agent"))
+            } footer: {
+                Text(locale.text(options.effortLevels.isEmpty
+                    ? "整理时沿用客户端的模型与思考设置。"
+                    : "模型和思考力度按客户端分别保存，仅用于 Contexts 整理。"))
+                    .font(.caption)
+            }
+
             Section {
                 if clientStatuses.isEmpty {
                     Text(locale.text("未检测到本机 Agent 客户端"))
@@ -77,24 +107,6 @@ struct CLISkillSettingsTab: View {
                 Text(locale.text("已识别的 Agent 客户端"))
             } footer: {
                 Text(locale.text("开启后，你的 Agent 在对话中会自动感知并同步当前项目上下文，无需手动配置。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section {
-                Picker(locale.text("整理执行客户端"), selection: $organizeChoiceRaw) {
-                    Text(locale.text("自动选择")).tag(OrganizeAgentChoice.auto.rawValue)
-                    let selectedChoice = OrganizeAgentChoice(rawValue: organizeChoiceRaw) ?? .auto
-                    ForEach(OrganizeAgentChoice.selectableChoices(available: availableCLIs, selected: selectedChoice)) { choice in
-                        let statusKey = availableCLIs.first { $0.choice == choice }?.readiness.labelKey ?? AgentCLIReadiness.notInstalled.labelKey
-                        Text(verbatim: "\(choice.clientDisplayName) (\(locale.text(statusKey)))")
-                            .tag(choice.rawValue)
-                    }
-                }
-            } header: {
-                Text(locale.text("一键整理默认 Agent"))
-            } footer: {
-                Text(locale.text("当你主动点击「交由 Agent 整理」时，Contexts 会调用你本机已登录的 Agent 完成项目地图梳理，不内置任何独立模型或额外费用。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

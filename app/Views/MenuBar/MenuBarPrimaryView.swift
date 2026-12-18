@@ -194,7 +194,6 @@ struct MenuBarPrimaryView: View {
     @State private var isHoveringGoalArea = false
     @State private var isHoveringGoalPopover = false
     @State private var hoverExpandTask: Task<Void, Never>?
-    @State private var isHoveringOrganizeRow = false
     @State private var pageDragOffset: CGFloat = 0
     @State private var pagingCoordinator = SwipePagingCoordinator()
     @State private var pageContentHeights: [String: CGFloat] = [:]
@@ -223,7 +222,6 @@ struct MenuBarPrimaryView: View {
     @State private var detectedAgentClients: [IntegrationLinkStatus] = []
     @State private var onboardingMultiSelect = false
     @State private var selectedOnboardingPaths: Set<String> = []
-    @State private var availableOrganizeCLIs: [DetectedAgentCLI] = []
 
     private let pageWidth: CGFloat = 412
     private let maxPopoverHeight: CGFloat = 548
@@ -460,13 +458,10 @@ struct MenuBarPrimaryView: View {
         .onAppear {
             configureSwipeCoordinator()
             pagingCoordinator.install()
-            availableOrganizeCLIs = AgentOrganizeDispatcher.detectAvailableCLIs()
             onIdealHeightChange?(desiredPopoverHeight)
         }
         .onChange(of: state.selectedTaskId) { _, _ in
             dismissGoalHoverPopoverImmediately()
-            isHoveringOrganizeRow = false
-            availableOrganizeCLIs = AgentOrganizeDispatcher.detectAvailableCLIs()
         }
         .onChange(of: onboardingMultiSelect) { _, isMulti in
             if !isMulti {
@@ -493,7 +488,6 @@ struct MenuBarPrimaryView: View {
         }
         .onDisappear {
             dismissGoalHoverPopoverImmediately()
-            isHoveringOrganizeRow = false
             dotHoverClearTask?.cancel()
             dotHoverClearTask = nil
             state.setHoverPreviewToast(nil)
@@ -831,6 +825,24 @@ struct MenuBarPrimaryView: View {
                 InstallUpdateButton()
 
                 if !isOnboarding {
+                    if let task = currentTask, task.needsInitialOrganization,
+                       store.organizingAgentByTaskId[task.id] == nil,
+                       !store.organizingTaskIds.contains(task.id) {
+                        Button {
+                            state.togglePopover(.workspaceHealth)
+                        } label: {
+                            Label(locale.text("整理"), systemImage: "sparkles")
+                                .font(.callout.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .frame(height: 32)
+                                .menuBarProminentGlassCapsule()
+                        }
+                        .fixedSize()
+                        .buttonStyle(NoFlashButtonStyle())
+                        .help(locale.text("打开上下文整洁度，选择 Agent 整理项目"))
+                        .accessibilityHint(Text(locale.text("打开上下文整洁度，选择 Agent 整理项目")))
+                    }
+
                     LiquidGlassCircleIconButton(
                         systemImage: "magnifyingglass",
                         fontSize: 14,
@@ -894,10 +906,6 @@ struct MenuBarPrimaryView: View {
         }
     }
 
-    private func triggerOrganize(for task: ContextTask) {
-        AgentOrganizeActionRunner.trigger(for: task, store: store, state: state, locale: locale)
-    }
-
     // MARK: - Hero Goal
 
     private func goalHeroCard(for task: ContextTask, isActivePage: Bool) -> some View {
@@ -946,76 +954,11 @@ struct MenuBarPrimaryView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
             } else {
-                let runningAgent = store.organizingAgentByTaskId[task.id]
-                let isOrganizing = runningAgent != nil || store.organizingTaskIds.contains(task.id)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(locale.text("拖入文件或交由外部 Agent 写入目标与摘要后，这里会自动展示项目脉络。"))
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-                        .lineSpacing(3)
-
-                    if !task.workspacePath.isEmpty && !isOrganizing {
-                        let _ = store.organizePreferenceVersion
-                        let chosen = store.preferredOrganizeAgent(forTaskId: task.id)
-                        let resolved = AgentOrganizeDispatcher.resolvedTarget(forChoice: chosen, available: availableOrganizeCLIs)
-                        let resolvedName = resolved?.clientName ?? chosen.clientDisplayName
-                        let showPicker = isHoveringOrganizeRow
-
-                        GlassEffectContainer(spacing: 6) {
-                            HStack(spacing: 6) {
-                                Button {
-                                    triggerOrganize(for: task)
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        if let iconKey = resolved?.choice.providerIconKey ?? chosen.providerIconKey {
-                                            ProviderBrandIcon(provider: iconKey, size: 12)
-                                                .foregroundStyle(.primary)
-                                        } else {
-                                            Image(systemName: "sparkles")
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                        }
-                                        Text(
-                                            verbatim: resolved != nil
-                                                ? String(format: locale.text("交由 %@ 整理"), resolvedName)
-                                                : locale.text("交由 Agent 整理")
-                                        )
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 28)
-                                    .glassEffect(.regular.interactive(), in: .capsule)
-                                    .contentShape(.capsule)
-                                }
-                                .buttonStyle(NoFlashButtonStyle())
-
-                                if showPicker {
-                                    AgentOrganizePickerMenu(
-                                        taskId: task.id,
-                                        store: store,
-                                        availableCLIs: availableOrganizeCLIs,
-                                        diameter: 28,
-                                        iconSize: 9,
-                                        disabled: false
-                                    )
-                                    .transition(.scale(scale: 0.78).combined(with: .opacity))
-                                }
-                            }
-                            .contentShape(.rect)
-                            .onHover { inside in
-                                withAnimation(.spring(duration: 0.22, bounce: 0.14)) {
-                                    isHoveringOrganizeRow = inside
-                                }
-                            }
-                            .animation(.spring(duration: 0.22, bounce: 0.14), value: showPicker)
-                        }
-                        .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .leading)))
-                    }
-                }
-                .padding(.horizontal, 4)
-                .animation(.easeInOut(duration: 0.20), value: isOrganizing)
+                Text(locale.text("拖入文件或交由外部 Agent 写入目标与摘要后，这里会自动展示项目脉络。"))
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+                    .lineSpacing(3)
+                    .padding(.horizontal, 4)
             }
         }
         .padding(.vertical, 2)
@@ -1255,7 +1198,7 @@ struct MenuBarPrimaryView: View {
             let anchor = mem.sourceAnchor.flatMap { anc in task.items.first { $0.id == anc.itemId } }
             return DecisionCardModel(
                 id: "mem:\(mem.id)",
-                title: cleanGlanceableDecision(mem.content),
+                title: mem.decisionTitle,
                 sourceLabel: anchor?.title ?? mem.sourceAnchor?.label ?? task.title,
                 target: .decisionMemory(taskId: task.id, memoryId: mem.id),
                 task: task,
@@ -1541,7 +1484,7 @@ struct MenuBarPrimaryView: View {
     private func onboardingCompletionGuideView(_ guide: PostOnboardingGuideContext) -> some View {
         let takeoverPrompt: String = if guide.isBatch {
             String(
-                format: locale.text("请依次为以下 %lld 个项目运行 ctxs show --cwd \"<工作区路径>\" 读取项目地图与索引上下文，再对照我们之前的讨论继续推进；如有新的关键判断、资料或方向调整，也请同步更新："),
+                format: locale.text("请逐项整理以下 %lld 个项目的上下文。每项先运行 ctxs show --cwd \"<工作区路径>\"，依据不足时再定向读取原文。对照已有讨论，按需更新项目地图和有依据的关键判断。除非我明确指定了其他任务，否则逐项列出下一步后停止。"),
                 guide.tasks.count
             ) + "\n" + guide.tasks.map { "- \($0.title): \($0.workspacePath)" }.joined(separator: "\n")
         } else {
@@ -1559,7 +1502,7 @@ struct MenuBarPrimaryView: View {
 
         let subtitleText: String = if guide.isTakeover {
             guide.isBatch
-                ? String(format: locale.text("点击下方复制提示词，切回你与 Agent 的对话窗口粘贴发送，即可一次性按 Contexts 接手这 %lld 个项目。"), guide.tasks.count)
+                ? String(format: locale.text("将提示词发给 Agent，逐项整理这 %lld 个项目的上下文并列出下一步。"), guide.tasks.count)
                 : locale.text("点击下方复制提示词，切回你刚才与 Agent 的对话窗口粘贴发送，即可直观对比接入 Contexts 前后的上下文整理效果。")
         } else {
             locale.text("已为该工作区建立独立索引。接下来只需正常与 Agent 对话，或把重要文件拖入此处，项目地图会自动保持同步。")
@@ -1986,20 +1929,6 @@ struct MenuBarPrimaryView: View {
         return (lead, [rest])
     }
 
-    private func cleanGlanceableDecision(_ text: String) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fillerPrefixes = [
-            "项目定位：", "研究判断：", "核心取舍：", "叙事与覆盖口径：",
-            "证据分级：", "视觉与措辞：", "研究主轴：", "核心判断：",
-            "Decision: ", "Principle: ", "Judgment: ",
-        ]
-        for prefix in fillerPrefixes where trimmed.hasPrefix(prefix) {
-            let stripped = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !stripped.isEmpty { return stripped }
-        }
-        return trimmed
-    }
-
 }
 
 private struct BentoMetricTileView: View {
@@ -2060,10 +1989,10 @@ private struct DecisionCardLabelView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text(verbatim: card.title)
-                .font(.callout.weight(.medium))
+                .font(.callout.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineSpacing(2.5)
-                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
 

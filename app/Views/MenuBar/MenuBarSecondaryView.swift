@@ -860,13 +860,22 @@ struct DecisionMemoryPopoverView: View {
         PopoverPushContainer(showingDetail: selectedMaterialKey != nil) {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(verbatim: memory.content)
-                        .font(.body)
-                        .lineSpacing(3.5)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
+                    VStack(alignment: .leading, spacing: 7) {
+                        let title = memory.decisionTitle
+                        if title != memory.content.trimmingCharacters(in: .whitespacesAndNewlines) {
+                            Text(verbatim: title)
+                                .font(.headline)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                        Text(verbatim: memory.content)
+                            .font(.body)
+                            .lineSpacing(3.5)
+                    }
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
 
                     if let anchor = memory.sourceAnchor, !anchor.quote.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
@@ -877,7 +886,7 @@ struct DecisionMemoryPopoverView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(locale.text("来源摘录"))
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.primary)
                                 Text(verbatim: anchor.quote)
                                     .font(.callout)
                                     .foregroundStyle(.primary)
@@ -1864,7 +1873,7 @@ struct ProjectHistoryPopoverView: View {
                             if shifts.isEmpty {
                                 Text(locale.text("无（沿初始目标推进）"))
                                     .font(.footnote)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.primary)
                             }
                         }
                         .padding(.horizontal, 4)
@@ -1902,7 +1911,7 @@ struct ProjectHistoryPopoverView: View {
                         if steps.isEmpty {
                             Text(locale.text("暂未记录下一步动作"))
                                 .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.primary)
                         } else {
                             ForEach(steps.enumerated(), id: \.offset) { index, step in
                                 HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -1913,13 +1922,13 @@ struct ProjectHistoryPopoverView: View {
                                         } else {
                                             Text(verbatim: "\(index + 1).")
                                                 .font(.footnote.monospacedDigit())
-                                                .foregroundStyle(.secondary)
+                                                .foregroundStyle(.primary)
                                         }
                                     }
                                     .frame(width: 14)
                                     Text(verbatim: step.text)
                                         .font(.callout)
-                                        .foregroundStyle(step.completed ? .secondary : .primary)
+                                        .foregroundStyle(.primary)
                                         .lineSpacing(2.5)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
@@ -3647,7 +3656,7 @@ struct WorkspaceHealthPopoverView: View {
     }
 
     private var needsAgentOrganization: Bool {
-        !health.hasProjectMap || !health.hasGoal || health.projectMapOversized == true
+        task.needsInitialOrganization || !health.hasProjectMap || !health.hasGoal || health.projectMapOversized == true
     }
 
     private var activeHeight: CGFloat {
@@ -3659,7 +3668,7 @@ struct WorkspaceHealthPopoverView: View {
             return locale.text("项目地图超过 150 行。整理时会将详细历程与长期理念分开归档，并保留原文链接。")
         }
         if needsAgentOrganization {
-            return locale.text("目录索引已就绪，但尚无项目地图；将整理提示词交给你的 Agent 即可自动生成项目目标与关键判断。")
+            return locale.text("让 Agent 梳理项目目标和关键判断，补全项目地图。")
         }
         if health.vaultReady && health.unindexedDocCount == 0 && health.brokenSymlinkCount == 0 {
             return String(format: locale.text("已为 Agent 建立 %lld 条无损索引，原文件夹保持原样。"), health.symlinkCount)
@@ -3691,6 +3700,10 @@ struct WorkspaceHealthPopoverView: View {
                         .foregroundStyle(.primary)
                 }
                 .padding(.horizontal, 4)
+
+                if needsAgentOrganization {
+                    organizeControl
+                }
 
                 Divider().opacity(0.32).padding(.horizontal, 4)
 
@@ -3737,68 +3750,8 @@ struct WorkspaceHealthPopoverView: View {
 
                 GlassEffectContainer(spacing: 8) {
                     VStack(spacing: 8) {
-                        if !task.workspacePath.isEmpty {
-                            let _ = store.organizePreferenceVersion
-                            let chosen = store.preferredOrganizeAgent(forTaskId: task.id)
-                            let resolved = AgentOrganizeDispatcher.resolvedTarget(forChoice: chosen, available: availableCLIs)
-                            let resolvedName = resolved?.clientName ?? chosen.clientDisplayName
-                            let runningAgent = store.organizingAgentByTaskId[task.id]
-                            let isOrganizing = runningAgent != nil || store.organizingTaskIds.contains(task.id)
-                            let showPicker = isHoveringOrganizeRow && !isOrganizing
-
-                            ZStack(alignment: .trailing) {
-                                Button {
-                                    triggerOrganize()
-                                } label: {
-                                    Label {
-                                        Text(
-                                            verbatim: isOrganizing
-                                                ? String(format: locale.text("%@ 正在整理…"), runningAgent ?? resolvedName)
-                                                : (resolved != nil
-                                                    ? String(format: locale.text("交由 %@ 整理"), resolvedName)
-                                                    : locale.text("交由 Agent 整理"))
-                                        )
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.85)
-                                    } icon: {
-                                        if isOrganizing {
-                                            SparkleLoadingView(size: 13)
-                                        } else if let iconKey = resolved?.choice.providerIconKey ?? chosen.providerIconKey {
-                                            ProviderBrandIcon(provider: iconKey, size: 13)
-                                        } else {
-                                            Image(systemName: "sparkles")
-                                        }
-                                    }
-                                    .font(.callout.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 34)
-                                    .modifier(RefreshButtonGlassStyle(isProminent: needsAgentOrganization))
-                                }
-                                .buttonStyle(NoFlashButtonStyle())
-                                .disabled(isOrganizing)
-                                .padding(.trailing, showPicker ? 42 : 0)
-
-                                if showPicker {
-                                    AgentOrganizePickerMenu(
-                                        taskId: task.id,
-                                        store: store,
-                                        availableCLIs: availableCLIs,
-                                        diameter: 34,
-                                        iconSize: 10,
-                                        disabled: isOrganizing
-                                    )
-                                    .transition(.scale(scale: 0.78).combined(with: .opacity))
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .contentShape(.rect)
-                            .onHover { inside in
-                                withAnimation(.spring(duration: 0.22, bounce: 0.14)) {
-                                    isHoveringOrganizeRow = inside
-                                }
-                            }
-                            .animation(.spring(duration: 0.22, bounce: 0.14), value: showPicker)
+                        if !needsAgentOrganization {
+                            organizeControl
                         }
 
                         HStack(spacing: 8) {
@@ -3897,6 +3850,74 @@ struct WorkspaceHealthPopoverView: View {
         }
     }
 
+    @ViewBuilder
+    private var organizeControl: some View {
+        if !task.workspacePath.isEmpty {
+            let _ = store.organizePreferenceVersion
+            let chosen = store.preferredOrganizeAgent(forTaskId: task.id)
+            let resolved = AgentOrganizeDispatcher.resolvedTarget(forChoice: chosen, available: availableCLIs)
+            let resolvedName = resolved?.clientName ?? chosen.clientDisplayName
+            let runningAgent = store.organizingAgentByTaskId[task.id]
+            let isOrganizing = runningAgent != nil || store.organizingTaskIds.contains(task.id)
+            let showPicker = isHoveringOrganizeRow && !isOrganizing
+
+            ZStack(alignment: .trailing) {
+                Button {
+                    triggerOrganize()
+                } label: {
+                    Label {
+                        Text(
+                            verbatim: isOrganizing
+                                ? String(format: locale.text("%@ 正在整理…"), runningAgent ?? resolvedName)
+                                : (resolved != nil
+                                    ? String(format: locale.text("交由 %@ 整理"), resolvedName)
+                                    : locale.text("交由 Agent 整理"))
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    } icon: {
+                        if isOrganizing {
+                            SparkleLoadingView(size: 13)
+                        } else {
+                            OrganizeAgentIcon(
+                                provider: resolved?.choice.providerIconKey ?? chosen.providerIconKey,
+                                highlighted: needsAgentOrganization
+                            )
+                        }
+                    }
+                    .font(.callout.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .modifier(RefreshButtonGlassStyle(isProminent: needsAgentOrganization))
+                }
+                .buttonStyle(NoFlashButtonStyle())
+                .disabled(isOrganizing)
+                .padding(.trailing, showPicker ? 42 : 0)
+
+                if showPicker {
+                    AgentOrganizePickerMenu(
+                        taskId: task.id,
+                        store: store,
+                        availableCLIs: availableCLIs,
+                        diameter: 34,
+                        iconSize: 10,
+                        disabled: isOrganizing
+                    )
+                    .transition(.scale(scale: 0.78).combined(with: .opacity))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contentShape(.rect)
+            .onHover { inside in
+                withAnimation(.spring(duration: 0.22, bounce: 0.14)) {
+                    isHoveringOrganizeRow = inside
+                }
+            }
+            .animation(.spring(duration: 0.22, bounce: 0.14), value: showPicker)
+        }
+    }
+
     private struct RefreshButtonGlassStyle: ViewModifier {
         let isProminent: Bool
 
@@ -3990,7 +4011,7 @@ struct WorkspaceHealthPopoverView: View {
                 Spacer(minLength: 4)
                 Text(verbatim: timeLabel)
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.primary)
             }
 
             Text(

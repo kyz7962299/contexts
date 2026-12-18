@@ -71,7 +71,7 @@ struct WorkspaceOrganizeOutcome: Equatable, Sendable {
     func summaryText(locale: Locale) -> String {
         var parts: [String] = []
         if scoreAfter != scoreBefore {
-            parts.append(String(format: locale.text("整洁度 %lld→%lld"), scoreBefore, scoreAfter))
+            parts.append(String(format: locale.text("整洁度 %+lld"), scoreAfter - scoreBefore))
         }
         if !hadMapBefore && hasMapAfter {
             parts.append(locale.text("已生成项目地图"))
@@ -79,10 +79,10 @@ struct WorkspaceOrganizeOutcome: Equatable, Sendable {
             parts.append(locale.text("已更新项目目标"))
         }
         if decisionsAfter != decisionsBefore {
-            parts.append(String(format: locale.text("判断 %lld→%lld"), decisionsBefore, decisionsAfter))
+            parts.append(String(format: locale.text("判断 %+lld"), decisionsAfter - decisionsBefore))
         }
         if indexedAfter != indexedBefore {
-            parts.append(String(format: locale.text("资料 %lld→%lld"), indexedBefore, indexedAfter))
+            parts.append(String(format: locale.text("资料 %+lld"), indexedAfter - indexedBefore))
         }
         if parts.isEmpty {
             return locale.text("工作区已是最新")

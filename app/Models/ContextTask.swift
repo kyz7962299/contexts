@@ -26,6 +26,12 @@ struct ContextTask: Codable, Equatable, Identifiable, Sendable {
 
     var currentSummary: String { workspaceMap?.currentSummary ?? map.summary }
 
+    var needsInitialOrganization: Bool {
+        !workspacePath.isEmpty
+            && currentSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (workspaceMap?.background ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var nonSessionItems: [ContextItem] {
         items.filter { $0.kind != "session" }
     }
