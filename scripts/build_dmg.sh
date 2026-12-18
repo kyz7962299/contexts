@@ -79,7 +79,7 @@ swift scripts/render_dmg_assets.swift --out "$ASSETS_DIR"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 GUIDE_NAME="指南 Guide.html"
-cp scripts/dmg_guide.html "$STAGE_DIR/$GUIDE_NAME"
+cp "$ASSETS_DIR/guide.html" "$STAGE_DIR/$GUIDE_NAME"
 swift scripts/render_dmg_assets.swift --apply-icon "$ASSETS_DIR/guide_icon.png" "$STAGE_DIR/$GUIDE_NAME"
 /usr/bin/SetFile -a E "$STAGE_DIR/$GUIDE_NAME"
 

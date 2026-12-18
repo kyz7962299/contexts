@@ -14,6 +14,7 @@
       --dim: #65656a;
       --line: rgba(29, 29, 31, 0.09);
       --accent: #1964bf;
+      --action: #0766d2;
       --accent-hover: #0f4699;
       --accent-soft: rgba(25, 100, 191, 0.09);
       --ok: #137333;
@@ -29,10 +30,10 @@
         --ink: #f5f5f7;
         --dim: #a1a1a8;
         --line: rgba(255, 255, 255, 0.1);
-        --accent: #3a8be0;
-        --accent-hover: #539ee8;
+        --accent: #6fbaff;
+        --accent-hover: #0959bc;
         --accent-soft: rgba(58, 139, 224, 0.16);
-        --ok: #46b868;
+        --ok: #167543;
         --ok-soft: rgba(70, 184, 104, 0.16);
         --shadow: 0 14px 36px rgba(0, 0, 0, 0.4);
       }
@@ -82,7 +83,31 @@
       flex: 0 0 auto;
     }
 
+    .lang-btn,
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45em;
+      font-family: inherit;
+    }
+
+    /* AppKit resolves these masks when building the disk image. */
+    .lang-btn::before,
+    .copy-btn::before,
+    summary::before,
+    .steps li::before {
+      content: "";
+      flex: none;
+      width: 1.25em;
+      height: 1.25em;
+      background-color: currentColor;
+      -webkit-mask: var(--symbol) center / contain no-repeat;
+      mask: var(--symbol) center / contain no-repeat;
+    }
+
     .lang-btn {
+      --symbol: url("data:image/png;base64,{{sf:globe}}");
       appearance: none;
       border: 1px solid var(--line);
       background: var(--card);
@@ -141,12 +166,13 @@
     }
 
     .copy-btn {
+      --symbol: url("data:image/png;base64,{{sf:doc.on.doc}}");
       appearance: none;
       width: 100%;
       border: 0;
       border-radius: 999px;
       padding: 12px 18px;
-      background: var(--accent);
+      background: var(--action);
       color: #ffffff;
       font-size: 14.5px;
       font-weight: 600;
@@ -163,6 +189,7 @@
     }
 
     .copy-btn.copied {
+      --symbol: url("data:image/png;base64,{{sf:checkmark}}");
       background: var(--ok);
     }
 
@@ -191,9 +218,9 @@
     }
 
     summary::before {
-      content: "▸";
-      display: inline-block;
-      font-size: 11px;
+      --symbol: url("data:image/png;base64,{{sf:chevron.right}}");
+      width: 0.9em;
+      height: 0.9em;
       transition: transform 0.15s ease;
     }
 
@@ -236,10 +263,29 @@
 
     ol.steps {
       margin: 14px 0 0;
-      padding-left: 20px;
+      padding: 0;
+      list-style: none;
       font-size: 13.5px;
       color: var(--dim);
     }
+
+    .steps li {
+      position: relative;
+      padding-left: 1.9em;
+    }
+
+    .steps li::before {
+      position: absolute;
+      top: 0.1em;
+      left: 0;
+      color: var(--accent);
+      width: 1.4em;
+      height: 1.4em;
+    }
+
+    .steps li:nth-child(1) { --symbol: url("data:image/png;base64,{{sf:1.circle.fill}}"); }
+    .steps li:nth-child(2) { --symbol: url("data:image/png;base64,{{sf:2.circle.fill}}"); }
+    .steps li:nth-child(3) { --symbol: url("data:image/png;base64,{{sf:3.circle.fill}}"); }
 
     ol.steps li + li {
       margin-top: 10px;
@@ -274,8 +320,8 @@
     <section class="card">
       <h2 id="ai-title">复制一句话，让 AI 一步步带你点</h2>
       <p id="ai-desc" class="card-desc">不确定「系统设置」里该点哪？把提示词发给豆包、DeepSeek、ChatGPT 或任意 AI：</p>
-      <button id="copy-btn" class="copy-btn" type="button">复制提示词去问 AI</button>
-      <p id="copy-hint" class="copy-hint">未能自动写入剪贴板，已为你选中下方文字，按 ⌘C 复制即可。</p>
+      <button id="copy-btn" class="copy-btn" type="button" aria-live="polite">复制提示词去问 AI</button>
+      <p id="copy-hint" class="copy-hint">未能自动写入剪贴板，已为你选中下方文字，按 Command-C 复制。</p>
       <details id="prompt-details">
         <summary id="prompt-summary">展开查看提示词内容</summary>
         <pre id="prompt-text" class="prompt-box"></pre>
@@ -285,9 +331,9 @@
     <section class="card card-manual">
       <details id="manual-details">
         <summary id="manual-summary">不想问 AI？直接看 3 步怎么点</summary>
-        <ol id="manual-steps" class="steps">
+        <ol id="manual-steps" class="steps" role="list">
           <li>把 <strong>Contexts</strong> 拖进 <strong>Applications（应用程序）</strong>，双击打开一次；弹出拦截提示后点「完成」或「好」。</li>
-          <li>点屏幕左上角 <strong> → 系统设置 → 隐私与安全性</strong>，滑到最底部。</li>
+          <li>打开左上角的苹果菜单，选择<strong>系统设置</strong>，点按<strong>隐私与安全性</strong>，向下滚动。</li>
           <li>找到关于 <strong>Contexts</strong> 的提示，点 <strong>「仍要打开」</strong>，输入开机密码确认即可。</li>
         </ol>
       </details>
@@ -305,14 +351,14 @@
           aiTitle: "复制一句话，让 AI 一步步带你点",
           aiDesc: "不确定「系统设置」里该点哪？把提示词发给豆包、DeepSeek、ChatGPT 或任意 AI：",
           copyBtn: "复制提示词去问 AI",
-          copiedBtn: "已复制，去粘贴问 AI 吧 ✓",
-          copyHint: "未能自动写入剪贴板，已为你选中下方文字，按 ⌘C 复制即可。",
+          copiedBtn: "已复制提示词",
+          copyHint: "未能自动写入剪贴板，已为你选中下方文字，按 Command-C 复制。",
           promptSummary: "展开查看提示词内容",
-          prompt: "我是 macOS 新手，刚把开源软件 Contexts 拖进了「应用程序」文件夹。首次打开时系统弹出「无法打开 / 无法验证开发者 / 未经认证的开发者 / Apple 无法验证其是否包含恶意软件」。请用最简单、一步步的中文告诉我：怎么打开「系统设置 → 隐私与安全性」找到并点击「仍要打开」来允许它运行？如果看不到按钮该怎么办？",
+          prompt: "我是 macOS 新手，刚把开源软件 Contexts 拖进了「应用程序」文件夹。首次打开时系统弹出「无法打开 / 无法验证开发者 / 未经认证的开发者 / Apple 无法验证其是否包含恶意软件」。请用最简单、一步步的中文告诉我：怎么打开「系统设置」中的「隐私与安全性」找到并点击「仍要打开」来允许它运行？如果看不到按钮该怎么办？",
           manualSummary: "不想问 AI？直接看 3 步怎么点",
           steps: [
             "把 <strong>Contexts</strong> 拖进 <strong>Applications（应用程序）</strong>，双击打开一次；弹出拦截提示后点「完成」或「好」。",
-            "点屏幕左上角 <strong> → 系统设置 → 隐私与安全性</strong>，滑到最底部。",
+            "打开左上角的苹果菜单，选择<strong>系统设置</strong>，点按<strong>隐私与安全性</strong>，向下滚动。",
             "找到关于 <strong>Contexts</strong> 的提示，点 <strong>「仍要打开」</strong>，输入开机密码确认即可。"
           ]
         },
@@ -324,14 +370,14 @@
           aiTitle: "Copy a prompt and ask any AI to walk you through it",
           aiDesc: "Not sure what to click in System Settings? Paste this prompt into ChatGPT, Claude, Gemini, or any AI:",
           copyBtn: "Copy prompt to ask AI",
-          copiedBtn: "Copied — paste it to your AI ✓",
-          copyHint: "Automatic copy was blocked. The prompt below is selected — press ⌘C to copy.",
+          copiedBtn: "Prompt copied",
+          copyHint: "Automatic copy was blocked. The prompt below is selected — press Command-C to copy.",
           promptSummary: "Preview prompt text",
-          prompt: "I'm new to macOS and just dragged the open-source app Contexts into my Applications folder. When I open it, macOS says it cannot verify the developer / unverified developer / Apple could not verify it is free of malware. Please give me the simplest step-by-step instructions for my macOS version on how to open System Settings → Privacy & Security and click \"Open Anyway\" (and what to do if the button doesn't appear).",
+          prompt: "I'm new to macOS and just dragged the open-source app Contexts into my Applications folder. When I open it, macOS says it cannot verify the developer / unverified developer / Apple could not verify it is free of malware. Please give me the simplest step-by-step instructions for my macOS version on how to open Privacy & Security in System Settings and click \"Open Anyway\" (and what to do if the button doesn't appear).",
           manualSummary: "Prefer to do it yourself? See the 3 steps",
           steps: [
             "Drag <strong>Contexts</strong> into <strong>Applications</strong> and open it once; click Done or OK when the warning appears.",
-            "Click <strong> → System Settings → Privacy &amp; Security</strong>, then scroll to the bottom.",
+            "From the Apple menu, choose <strong>System Settings</strong>. Click <strong>Privacy &amp; Security</strong> and scroll down.",
             "Find the notice about <strong>Contexts</strong>, click <strong>Open Anyway</strong>, and confirm with your password or Touch ID."
           ]
         }

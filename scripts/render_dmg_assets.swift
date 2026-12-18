@@ -175,6 +175,28 @@ private func drawGuideIcon(cg: CGContext, size: NSSize) throws {
                          width: mark.size.width, height: mark.size.height))
 }
 
+// An offline HTML file has no access to AppKit. Embed 3x alpha masks so
+// controls can tint the system symbols with their text in either appearance.
+private func renderGuide() throws -> String {
+    let template = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "dmg_guide.html")
+    var html = try String(contentsOf: template, encoding: .utf8)
+    for match in html.matches(of: #/\{\{sf:([a-z0-9.]+)\}\}/#).reversed() {
+        let name = String(match.1)
+        let symbol = try configuredSymbol(name, pointSize: 18, weight: .medium, color: .black)
+        let side = ceil(max(symbol.size.width, symbol.size.height))
+        let bitmap = try renderBitmap(
+            pixelWidth: Int(side) * 3, pixelHeight: Int(side) * 3,
+            pointSize: NSSize(width: side, height: side)
+        ) { cg in
+            cg.clear(CGRect(x: 0, y: 0, width: side, height: side))
+            symbol.draw(at: CGPoint(x: (side - symbol.size.width) / 2, y: (side - symbol.size.height) / 2),
+                        from: .zero, operation: .sourceOver, fraction: 1)
+        }
+        html.replaceSubrange(match.range, with: bitmap.base64EncodedString())
+    }
+    return html
+}
+
 private func drawPreviewComposite(cg: CGContext, size: NSSize, appPath: String) throws {
     try drawBackground(cg: cg, size: size)
 
@@ -243,6 +265,7 @@ private func main() throws {
         try bg1x.write(to: outDir.appending(path: "background@1x.png"))
         try bg2x.write(to: outDir.appending(path: "background@2x.png"))
         try guideIcon.write(to: outDir.appending(path: "guide_icon.png"))
+        try renderGuide().write(to: outDir.appending(path: "guide.html"), atomically: true, encoding: .utf8)
 
     case "--preview-composite":
         guard args.count == 3 else {
