@@ -25,7 +25,11 @@ Both `ctxs` (preferred, e.g. `~/.local/bin/ctxs` or `bin/ctxs`) and `bin/context
 4. **Enforce crisp, non-overlapping layers in `collect` & `PROJECT_MAP.md`**:
    - **`map_summary` Line 1**: Write **one crisp sentence** stating the active deliverable or core goal (what is being built/resolved now). Never cram file counts, decision lists, or next steps into Line 1.
    - **`map_summary` Lines 2–3 (optional, `\n`-separated)**: Only if needed, add 1–2 short lines for hard constraints or the current blocker.
-   - **`add_memories` / `ctxs memory-add` (Key Decisions)**: Keep only **3–5 sharp decisions, redlines, or trade-offs** that would cause a fresh Agent to make a mistake if omitted. Give each decision a standalone `title` (`--title` on the CLI) of about 4–10 words or 8–20 Chinese characters. Preserve negation and important limits. Use `content` for the full decision and its rationale. Avoid filler prefixes and do not paraphrase `map_summary`. Always pass `supersedes_ids` when a new goal/direction replaces an earlier one.
+   - **Key decisions**: Each project may have **at most 10 active decisions total**, including pins. Global memory has no limit. Before organizing, review `ctxs show <SCOPE>` for existing decisions. Keep only current constraints, trade-offs or choices that a new Agent could get wrong. Omit routine progress, duplicates and details already covered by the map. Leave unused slots empty.
+   - **`add_memories` / `ctxs memory-add`**: Give each decision a standalone `title` (`--title` on the CLI) of about 4–10 words or 8–20 Chinese characters. Preserve negation and important limits. Use `content` for the full decision and its rationale. Avoid filler prefixes and do not paraphrase `map_summary`.
+   - **Consolidate in one collect**: Put redundant or no longer essential decisions in top-level `archive_memory_ids`. When combining equivalent decisions, archive their IDs and add a concise combined decision in the same batch if needed. Only use `supersedes_ids` on a new decision when the user's choice or its governing conditions actually changed. This records a change in direction.
+   - **Respect constraints**: Keep pinned decisions intact. Never retire decisions based on age alone. If a legacy project exceeds 10, reduce its active count until it fits. If the limit rejects a batch, review the decisions before retrying. The rejected batch leaves the project intact.
+   - **Review history**: `ctxs show <SCOPE> --superseded` separates superseded decisions from archived ones. Search reports each decision’s status. Both retain their original text and sources. Restore an archived decision with `ctxs memory-update <SCOPE> <MEM_ID> --status active` when space permits.
    - To add a missing title to an existing decision, use `ctxs memory-update <SCOPE> <MEM_ID> --title "..."`. This keeps the original body, source and history intact. Changing the body clears the previous title unless you supply a new one.
    - **`PROJECT_MAP.md` layout**: Keep at most 150 lines with `## 项目目标` (1-sentence lead + constraints), `## 关键判断与取舍`, `## 项目历程` (3–5 short dated milestones), and `## 下一步` (1–3 concrete actions using `- ` bullets, never `1.` numbering).
    - During an authorized map organization, move excess history and rationale into the existing archives or `product/HISTORY.md` and `product/PHILOSOPHY.md`. Preserve hand edits, append missing content only, verify the archive before trimming and link to it from the map. Keep the goal aligned with `map_summary`.
@@ -78,8 +82,9 @@ ctxs collect <SCOPE> <<'JSON'
   "map_anchors": [
     {"label": "Final storage choice", "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring copied from ctxs read"}
   ],
+  "archive_memory_ids": ["mem_completed_pilot"],
   "add_memories": [
-    {"title": "Keep documents in their original folders", "content": "Store only references so edits in the original workspace remain visible.", "supersedes_ids": ["mem_old123"], "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring"}
+    {"title": "Keep documents in their original folders", "content": "The user switched from importing copies to storing references so edits in the original workspace remain visible.", "supersedes_ids": ["mem_import_copies"], "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring"}
   ],
   "item_annotations": [
     {"item_id": "item_old456", "locator_tag": "Superseded week-1 draft", "superseded": true}

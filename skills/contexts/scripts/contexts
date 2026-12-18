@@ -41,7 +41,7 @@ Raw human text is never rewritten; every quote anchor is verified verbatim.
 
 Read & Progressive Disclosure:
   ls [--all] [--cwd DIR]                   List Global Memory + active Tasks & collect_policy
-  show [SCOPE] [--cwd DIR] [--superseded]  Show MAP, MEMORY, and STREAM index for a scope
+  show [SCOPE] [--cwd DIR] [--superseded]  Show MAP, active decisions and STREAM. --superseded adds history and archives.
   read <ITEM_ID> [--scope S] [--locator L] [--lines A:B] [--subpath P] [--raw]
                                            Read denoised verbatim turns / lines / DOCX / PDF / TXT
   search <QUERY> [--scope S] [--limit N]   Indexed sources + memories (ctxs text defaults to 5 hits)
@@ -58,16 +58,22 @@ Feed & Organize References (Read-Only):
   prune-missing <SCOPE>                    Remove dead references whose files were deleted on disk
 
 Agent Collect & Memory Mutations (Quotes Verified Verbatim):
-  collect <SCOPE> [--payload JSON]         Apply MAP + add_memories + item_annotations (reads stdin)
+  collect <SCOPE> [--payload JSON]         Apply MAP, decisions and item annotations together (reads stdin)
   map-set <SCOPE> --summary STR [--anchor JSON ...]
   memory-add <SCOPE> <CONTENT> [--title T] [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
   memory-update <SCOPE> <MEM_ID> [--title T] [--content STR] [--status active|superseded] [--pin|--unpin]
   item-tag <SCOPE> <ITEM_ID> [--tag STR] [--status active|superseded]
 
+Projects allow up to 10 active decisions, including pins. Use archive_memory_ids for unpinned
+decisions that are redundant or no longer key. Add a consolidated decision in the same collect
+if needed. Reserve supersedes_ids for actual changes to a decision or its conditions.
+Restore with memory-update --status active when space permits. Global memory is unlimited.
+
 Collect JSON schema (stdin to `contexts collect <SCOPE>`):
   {
     "map_summary": "2-5 concise factual sentences",
     "map_anchors": [{"label":"...", "item_id":"item_...", "locator":"Turn 3", "quote":"exact substring"}],
+    "archive_memory_ids": ["mem_no_longer_key"],
     "add_memories": [{"title":"Short decision", "content":"Full decision and rationale", "supersedes_ids":["mem_..."], "item_id":"item_...", "locator":"L12", "quote":"exact substring"}],
     "item_annotations": [{"item_id":"item_...", "locator_tag":"short role", "superseded":false}]
   }
@@ -156,8 +162,11 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
         out.append(f"  -> {a.get('label') or a.get('item_title')} [{a['item_id']}{loc}]{q}")
 
     active_mems = [m for m in memories if m.get("status", "active") == "active"]
-    sup_mems = [m for m in memories if m.get("status", "active") != "active"]
-    out.append(f"\n## MEMORY ({len(active_mems)} active, {len(sup_mems)} superseded)")
+    sup_mems = [m for m in memories if m.get("status") == "superseded"]
+    archived = [m for m in memories if m.get("status") == "archived"]
+    out.append(f"\n## MEMORY ({len(active_mems)} active, {len(sup_mems)} superseded, {len(archived)} archived)")
+    if scope != "global" and len(active_mems) >= store.PROJECT_DECISION_LIMIT:
+        out.append(f"  Limit: {store.PROJECT_DECISION_LIMIT} active. Use archive_memory_ids for consolidation, supersedes_ids only for changed decisions.")
     for m in active_mems:
         pin = " [PINNED]" if m.get("pinned") else ""
         anc = ""
@@ -172,6 +181,11 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
         out.append("  [Superseded Memories]")
         for m in sup_mems:
             out.append(f"  ~ {m['id']} (by {m.get('superseded_by_id', '')}): {m['content']}")
+    if include_superseded and archived:
+        out.append("  [Archived Memories]")
+        for m in archived:
+            title = f"[{m['title']}] " if m.get("title") else ""
+            out.append(f"  ~ {m['id']}: {title}{m['content']}")
 
     out.append(f"\n## STREAM ({len(items)} items)")
     for item in items:
@@ -294,7 +308,7 @@ def _fmt_search(state: dict, hits: list[dict], query: str, limit: int, prefix: l
             maps[scope] = task["map"] if task else state["global_map"]
         key = hit["memory_id"] or hit["item_id"]
         record = records[scope].get(key, {})
-        status = record.get("status", "unknown")
+        status = hit.get("status") or record.get("status", "unknown")
         label = "memory" if hit["memory_id"] else "source"
         title = "" if hit["memory_id"] and not record.get("title") else excerpt(hit["title"], 60) + " · "
         lines.append(f"[{hit['scope_title']} · {label} · {status}] {key}  {title}{excerpt(hit['snippet'], 160)}")
@@ -534,7 +548,10 @@ def main(argv: list[str] | None = None) -> int:
                 return _out({"ok": True, "hits": hits}, as_json=True)
             if not hits:
                 return _out("(no matches)", as_json=False)
-            lines = [f"- [{h['scope_title']}] ({h['kind']}) {h['item_id'] or h['memory_id']}: {h['title']} | {h['snippet']}" for h in hits]
+            lines = []
+            for h in hits:
+                status = f" · {h['status']}" if h.get("status") else ""
+                lines.append(f"- [{h['scope_title']}] ({h['kind']}{status}) {h['memory_id'] or h['item_id']}: {h['title']} | {h['snippet']}")
             return _out("\n".join(lines), as_json=False)
 
         if cmd == "sessions":
@@ -621,8 +638,10 @@ def main(argv: list[str] | None = None) -> int:
             raw_json = args.payload if args.payload is not None else sys.stdin.read()
             payload = json.loads(raw_json)
             res = collector.apply_collect_payload(home, scope, payload, strict_quotes=True)
-            _log_activity("collect", scope=scope, summary=f"整合 +{res['added_memories']} 条判断 · {res['anchors']} 锚点")
-            return _out(res if as_json else f"Collected {scope}: +{res['added_memories']} memories, {res['superseded_memories']} superseded, {res['anchors']} anchors", as_json=as_json)
+            archived = res["archived_memories"]
+            archive_note = f" · 归档 {archived} 条" if archived else ""
+            _log_activity("collect", scope=scope, summary=f"整合 +{res['added_memories']} 条判断{archive_note} · {res['anchors']} 锚点")
+            return _out(res if as_json else f"Collected {scope}: +{res['added_memories']} memories, {res['superseded_memories']} superseded, {archived} archived, {res['anchors']} anchors", as_json=as_json)
 
         if cmd == "map-set":
             state = store.load_state(home)

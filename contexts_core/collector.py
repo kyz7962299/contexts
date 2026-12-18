@@ -153,8 +153,12 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
 
     state = store.load_state(home)
     kind, task = store.find_scope(state, scope)
-    memories = state["global_memories"] if kind == "global" else task["memories"]
-    active_memories = {m["id"]: m for m in memories if m.get("status", "active") == "active"}
+    requested = payload.get("archive_memory_ids", [])
+    if not isinstance(requested, list) or any(not isinstance(mid, str) or not mid for mid in requested):
+        raise CollectValidationError("archive_memory_ids must be an array of active decision IDs")
+    archive_ids = set(requested)
+    if archive_ids and kind == "global":
+        raise CollectValidationError("archive_memory_ids is only supported for projects")
     for_index: dict[str, dict] = {}
     texts_by_id, titles_by_id = _load_active_item_texts(state, scope, for_index=for_index)
 
@@ -224,10 +228,7 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
             "source_anchor": anchor,
         })
         for old_id in raw_m.get("supersedes_ids", []) if isinstance(raw_m.get("supersedes_ids"), list) else []:
-            old_str = str(old_id)
-            old_mem = active_memories.get(old_str)
-            if old_mem and not old_mem.get("pinned", False):
-                superseded_map[old_str] = mem_id
+            superseded_map[str(old_id)] = mem_id
 
     annotations_by_id: dict[str, dict] = {}
     for ann in payload.get("item_annotations", []) if isinstance(payload.get("item_annotations"), list) else []:
@@ -242,10 +243,21 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
         target_memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
         target_items = latest["global_stream"] if l_kind == "global" else l_task["items"]
 
-        for m in target_memories:
-            if m.get("id") in superseded_map and not m.get("pinned", False):
-                m["status"] = "superseded"
-                m["superseded_by_id"] = superseded_map[m["id"]]
+        eligible = {m["id"]: m for m in target_memories
+                    if m.get("status", "active") == "active" and not m.get("pinned")}
+        for mid in archive_ids:
+            if mid not in eligible:
+                raise CollectValidationError(f"Cannot archive a pinned, missing or inactive decision: {mid}")
+            if mid in superseded_map:
+                raise CollectValidationError(f"Cannot archive and supersede the same decision: {mid}")
+        superseded_map = {mid: replacement for mid, replacement in superseded_map.items() if mid in eligible}
+        store.check_memory_capacity(scope, target_memories, additions=len(new_memories),
+                                    removals=len(archive_ids) + len(superseded_map))
+        for mid in archive_ids:
+            eligible[mid]["status"] = "archived"
+        for mid, replacement in superseded_map.items():
+            eligible[mid]["status"] = "superseded"
+            eligible[mid]["superseded_by_id"] = replacement
 
         for new_m in reversed(new_memories):
             target_memories.insert(0, new_m)
@@ -289,6 +301,7 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
         "ok": True,
         "scope": scope,
         "added_memories": len(new_memories),
+        "archived_memories": len(archive_ids),
         "superseded_memories": len(superseded_map),
         "anchors": len(verified_anchors),
     }
@@ -350,20 +363,20 @@ def add_memory_with_supersede(
         "source_anchor": anchor,
     }
     sup_ids = set(supersedes_ids or [])
-    superseded_count = 0
-
     with store.state_lock(home):
         latest = store.load_state(home)
         l_kind, l_task = store.find_scope(latest, scope)
         memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
-        for m in memories:
-            if m.get("id") in sup_ids and m.get("status", "active") == "active" and not m.get("pinned", False):
-                m["status"] = "superseded"
-                m["superseded_by_id"] = mem_id
-                superseded_count += 1
+        replaced = [m for m in memories if m["id"] in sup_ids and m.get("status", "active") == "active" and not m.get("pinned")]
+        store.check_memory_capacity(scope, memories, additions=1, removals=len(replaced))
+        for m in replaced:
+            m["status"] = "superseded"
+            m["superseded_by_id"] = mem_id
         memories.insert(0, mem)
         if l_kind == "task":
             l_task["updated_at"] = ts
         store.save_state(home, latest)
 
-    return {"ok": True, "memory": mem, "superseded_count": superseded_count}
+    if l_kind == "task":
+        store._refresh_existing_vaults(home, {scope})
+    return {"ok": True, "memory": mem, "superseded_count": len(replaced)}

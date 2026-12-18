@@ -1524,6 +1524,26 @@ def export_audio_transcript(home: Path, scope: str, item_id: str, destination: s
     return str(dst)
 
 
+PROJECT_DECISION_LIMIT = 10
+
+
+def check_memory_capacity(scope: str, memories: list[dict], *, additions: int, removals: int = 0) -> None:
+    """Validate a pending mutation against the locked state, counting only real retirements."""
+    if scope == "global" or not additions:
+        return
+    current = sum(1 for m in memories if m.get("status", "active") == "active")
+    proposed = current + additions - removals
+    # An older project above the limit can shrink in steps, never grow or swap one for one.
+    if proposed > PROJECT_DECISION_LIMIT and proposed >= current:
+        raise ValueError(
+            f"Project limit: {PROJECT_DECISION_LIMIT} active decisions ({current} now, {proposed} proposed). "
+            f"Review ctxs show {scope}. Skip duplicate or minor decisions. In one ctxs collect, "
+            "use archive_memory_ids for consolidation or no-longer-key decisions. Reserve supersedes_ids "
+            "for genuine changes to a decision or its conditions. "
+            "Keep pinned decisions intact."
+        )
+
+
 def _memory_text(memory: dict) -> str:
     return f"{memory.get('title') or ''}\n{memory.get('content') or ''}"
 
@@ -1554,6 +1574,7 @@ def add_memory(home: Path, scope: str, *, content: str, title: str = "", pinned:
     with state_lock(home):
         state = load_state(home)
         memories = _scope_memories_list(state, scope)
+        check_memory_capacity(scope, memories, additions=1)
         memories.insert(0, mem)
         save_state(home, state)
     if scope != "global":
@@ -1568,6 +1589,10 @@ def update_memory(home: Path, scope: str, memory_id: str, payload: dict) -> dict
         target = next((m for m in memories if m.get("id") == memory_id), None)
         if target is None:
             raise ValueError(f"Memory not found: {memory_id}")
+        if payload.get("status") == "active" and target.get("status", "active") != "active":
+            check_memory_capacity(scope, memories, additions=1)
+        if payload.get("status") == "superseded" and target.get("pinned"):
+            raise ValueError("Cannot supersede a pinned decision")
         if "content" in payload and isinstance(payload["content"], str) and payload["content"].strip():
             content = payload["content"].strip()
             if content != target["content"]:
@@ -1713,6 +1738,7 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
                 hits.append({
                     "id": f"mem:{m['id']}",
                     "kind": "memory",
+                    "status": m.get("status", "active"),
                     "scope_id": mem_scope,
                     "scope_title": scope_title,
                     "item_id": (m.get("source_anchor") or {}).get("item_id", ""),
