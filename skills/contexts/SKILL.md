@@ -25,7 +25,8 @@ Both `ctxs` (preferred, e.g. `~/.local/bin/ctxs` or `bin/ctxs`) and `bin/context
 4. **Enforce crisp, non-overlapping layers in `collect` & `PROJECT_MAP.md`**:
    - **`map_summary` Line 1**: Write **one crisp sentence** stating the active deliverable or core goal (what is being built/resolved now). Never cram file counts, decision lists, or next steps into Line 1.
    - **`map_summary` Lines 2–3 (optional, `\n`-separated)**: Only if needed, add 1–2 short lines for hard constraints or the current blocker.
-   - **`add_memories` / `ctxs memory-add` (Key Decisions)**: Keep only **3–5 sharp decisions, redlines, or trade-offs** that would cause a fresh Agent to make a mistake if omitted. State the conclusion in the very first clause followed by why — **ban filler prefixes** like `"项目定位："`, `"研究判断："`, `"核心取舍："`, and do not paraphrase `map_summary`. Always pass `supersedes_ids` when a new goal/direction replaces an earlier one.
+   - **`add_memories` / `ctxs memory-add` (Key Decisions)**: Keep only **3–5 sharp decisions, redlines, or trade-offs** that would cause a fresh Agent to make a mistake if omitted. Give each decision a standalone `title` (`--title` on the CLI) of about 4–10 words or 8–20 Chinese characters. Preserve negation and important limits. Use `content` for the full decision and its rationale. Avoid filler prefixes and do not paraphrase `map_summary`. Always pass `supersedes_ids` when a new goal/direction replaces an earlier one.
+   - To add a missing title to an existing decision, use `ctxs memory-update <SCOPE> <MEM_ID> --title "..."`. This keeps the original body, source and history intact. Changing the body clears the previous title unless you supply a new one.
    - **`PROJECT_MAP.md` layout**: Keep at most 150 lines with `## 项目目标` (1-sentence lead + constraints), `## 关键判断与取舍`, `## 项目历程` (3–5 short dated milestones), and `## 下一步` (1–3 concrete actions using `- ` bullets, never `1.` numbering).
    - During an authorized map organization, move excess history and rationale into the existing archives or `product/HISTORY.md` and `product/PHILOSOPHY.md`. Preserve hand edits, append missing content only, verify the archive before trimming and link to it from the map. Keep the goal aligned with `map_summary`.
 5. **Every `quote` must be verbatim**: Both `map_anchors` and memory `source_anchor` quotes are strictly verified against the item's denoised text; fabricated quotes are rejected.
@@ -61,8 +62,8 @@ FEED & MANAGE REFERENCES (READ-ONLY)
 COLLECT & MEMORY MUTATIONS (VERBATIM QUOTES VERIFIED)
   ctxs collect <SCOPE> [--payload JSON]               # reads JSON from stdin
   ctxs map-set <SCOPE> --summary STR [--anchor JSON ...]
-  ctxs memory-add <SCOPE> <CONTENT> [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
-  ctxs memory-update <SCOPE> <MEM_ID> [--content STR] [--status active|superseded] [--pin|--unpin]
+  ctxs memory-add <SCOPE> <CONTENT> [--title T] [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
+  ctxs memory-update <SCOPE> <MEM_ID> [--title T] [--content STR] [--status active|superseded] [--pin|--unpin]
   ctxs item-tag <SCOPE> <ITEM_ID> [--tag STR] [--status active|superseded]
 ```
 
@@ -78,7 +79,7 @@ ctxs collect <SCOPE> <<'JSON'
     {"label": "Final storage choice", "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring copied from ctxs read"}
   ],
   "add_memories": [
-    {"content": "Conclusion first — concise decision or redline and why.", "supersedes_ids": ["mem_old123"], "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring"}
+    {"title": "Keep documents in their original folders", "content": "Store only references so edits in the original workspace remain visible.", "supersedes_ids": ["mem_old123"], "item_id": "item_abc123", "locator": "Turn 4", "quote": "exact substring"}
   ],
   "item_annotations": [
     {"item_id": "item_old456", "locator_tag": "Superseded week-1 draft", "superseded": true}

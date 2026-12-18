@@ -88,6 +88,25 @@ class CollectAndBridgeTests(unittest.TestCase):
         self.assertEqual(items[old_item["id"]]["status"], "superseded")
         self.assertEqual(items[new_item["id"]]["status"], "active")
 
+    def test_decision_titles_preserve_legacy_bodies_and_clear_after_rewrite(self) -> None:
+        tid = store.create_task(self.home, title="Rollout")["id"]
+        legacy = store.add_memory(self.home, tid, content="Original decision.")
+        payload = {"add_memories": [{"title": "Keep the pilot local", "content": "Run on one machine before rollout."}]}
+        collector.apply_collect_payload(self.home, tid, payload)
+        entry, previous = store.build_snapshot(self.home)["tasks"][0]["memories"]
+        self.assertEqual(previous, legacy)
+        self.assertNotIn("title", previous)
+        self.assertEqual(entry["content"], payload["add_memories"][0]["content"])
+        self.assertEqual(store.search_contexts(self.home, "pilot")[0]["memory_id"], entry["id"])
+        edit = self._run_cli("--json", "memory-update", tid, legacy["id"], "--title", "Retain raw text")
+        self.assertEqual(edit.returncode, 0, edit.stderr)
+        self.assertEqual(json.loads(edit.stdout), {**legacy, "title": "Retain raw text"})
+        pinned = store.update_memory(self.home, tid, entry["id"], {"pinned": True})
+        self.assertEqual(pinned["title"], entry["title"])
+        rewritten = store.update_memory(self.home, tid, entry["id"], {"content": "Roll out to all machines."})
+        self.assertNotIn("title", rewritten)
+        self.assertFalse(store.search_contexts(self.home, "pilot"))
+
     def test_contexts_cli_end_to_end_and_bridge_onboarding(self) -> None:
         help_res = self._run_cli("--help")
         self.assertEqual(help_res.returncode, 0)

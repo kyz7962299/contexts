@@ -60,15 +60,15 @@ Feed & Organize References (Read-Only):
 Agent Collect & Memory Mutations (Quotes Verified Verbatim):
   collect <SCOPE> [--payload JSON]         Apply MAP + add_memories + item_annotations (reads stdin)
   map-set <SCOPE> --summary STR [--anchor JSON ...]
-  memory-add <SCOPE> <CONTENT> [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
-  memory-update <SCOPE> <MEM_ID> [--content STR] [--status active|superseded] [--pin|--unpin]
+  memory-add <SCOPE> <CONTENT> [--title T] [--supersedes ID,...] [--item ID] [--locator L] [--quote Q] [--pin]
+  memory-update <SCOPE> <MEM_ID> [--title T] [--content STR] [--status active|superseded] [--pin|--unpin]
   item-tag <SCOPE> <ITEM_ID> [--tag STR] [--status active|superseded]
 
 Collect JSON schema (stdin to `contexts collect <SCOPE>`):
   {
     "map_summary": "2-5 concise factual sentences",
     "map_anchors": [{"label":"...", "item_id":"item_...", "locator":"Turn 3", "quote":"exact substring"}],
-    "add_memories": [{"content":"...", "supersedes_ids":["mem_..."], "item_id":"item_...", "locator":"L12", "quote":"exact substring"}],
+    "add_memories": [{"title":"Short decision", "content":"Full decision and rationale", "supersedes_ids":["mem_..."], "item_id":"item_...", "locator":"L12", "quote":"exact substring"}],
     "item_annotations": [{"item_id":"item_...", "locator_tag":"short role", "superseded":false}]
   }
 
@@ -166,7 +166,8 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
             anc = f" (from {sa['item_id']} {sa.get('locator', '')})".rstrip() + ")"
             if not anc.endswith(")"):
                 anc += ")"
-        out.append(f"  - {m['id']}{pin}: {m['content']}{anc}")
+        title = f"[{m['title']}] " if m.get("title") else ""
+        out.append(f"  - {m['id']}{pin}: {title}{m['content']}{anc}")
     if include_superseded and sup_mems:
         out.append("  [Superseded Memories]")
         for m in sup_mems:
@@ -295,7 +296,7 @@ def _fmt_search(state: dict, hits: list[dict], query: str, limit: int, prefix: l
         record = records[scope].get(key, {})
         status = record.get("status", "unknown")
         label = "memory" if hit["memory_id"] else "source"
-        title = "" if hit["memory_id"] else excerpt(hit["title"], 60) + " · "
+        title = "" if hit["memory_id"] and not record.get("title") else excerpt(hit["title"], 60) + " · "
         lines.append(f"[{hit['scope_title']} · {label} · {status}] {key}  {title}{excerpt(hit['snippet'], 160)}")
         anchor = record.get("source_anchor") or {}
         if anchor.get("quote"):
@@ -423,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
     p_madd = sub.add_parser("memory-add")
     p_madd.add_argument("scope")
     p_madd.add_argument("content")
+    p_madd.add_argument("--title", default="")
     p_madd.add_argument("--supersedes", default="")
     p_madd.add_argument("--item", default="")
     p_madd.add_argument("--locator", default="")
@@ -433,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
     p_mupd.add_argument("scope")
     p_mupd.add_argument("memory_id")
     p_mupd.add_argument("--content", default=None)
+    p_mupd.add_argument("--title", default=None)
     p_mupd.add_argument("--status", default=None, choices=["active", "superseded"])
     p_mupd.add_argument("--pin", action="store_true")
     p_mupd.add_argument("--unpin", action="store_true")
@@ -637,6 +640,7 @@ def main(argv: list[str] | None = None) -> int:
                 home,
                 scope,
                 args.content,
+                title=args.title,
                 supersedes_ids=sup,
                 item_id=args.item,
                 locator=args.locator,
@@ -653,6 +657,8 @@ def main(argv: list[str] | None = None) -> int:
             patch = {}
             if args.content is not None:
                 patch["content"] = args.content
+            if args.title is not None:
+                patch["title"] = args.title
             if args.status is not None:
                 patch["status"] = args.status
             if args.pin:

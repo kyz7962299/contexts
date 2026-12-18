@@ -3,6 +3,7 @@ import Foundation
 struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
     let id: String
     let scope: String
+    var title: String?
     var content: String
     var status: String
     var pinned: Bool
@@ -12,9 +13,38 @@ struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
 
     var isActive: Bool { status != "superseded" }
 
+    // Legacy judgments only have a body. Reuse a complete opening clause without
+    // rewriting the stored text or splitting a decimal, version or filename.
+    var decisionTitle: String {
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = trimmed
+        if let label = trimmed.prefixMatch(of: /^(?:\p{Han}{2,6}：|[A-Za-z]{3,10}:\s+)/) {
+            text = trimmed[label.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let heading = text.prefixMatch(of: /^\*\*(.+?)\*\*/),
+           heading.range.upperBound == text.endIndex || "：:，,。；;\n".contains(text[heading.range.upperBound]) {
+            return String(heading.1)
+        }
+        let conditional = text.hasPrefix("如果") || text.hasPrefix("当") || text.hasPrefix("只有")
+            || text.hasPrefix("If ") || text.hasPrefix("When ")
+        let boundary = #/[。；;\n]|[.:,]\s| — |，|：|并且|从而|以便|以避免|以确保| to avoid | so that | because /#
+        for match in text.matches(of: boundary) {
+            if match.range.upperBound == text.endIndex { break }
+            let clause = text[..<match.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let sentenceBreak = match.0.starts(with: /[。；;\n.：:]/)
+            if !sentenceBreak && (conditional || clause.count < 6) { continue }
+            if !clause.isEmpty { return clause }
+        }
+        return text.isEmpty ? trimmed : text
+    }
+
     enum CodingKeys: String, CodingKey {
         case id
         case scope
+        case title
         case content
         case status
         case pinned

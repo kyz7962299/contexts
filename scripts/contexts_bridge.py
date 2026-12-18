@@ -147,6 +147,7 @@ def _hydrate_demo_tasks(home: Path, created_task_ids: list[str], manifest: dict)
                 continue
             entry: dict = {
                 "content": content,
+                "title": mem_spec.get("title"),
                 "pinned": bool(mem_spec.get("pinned", idx == 0)),
             }
             if idx in superseded_ids_by_idx:
@@ -603,6 +604,7 @@ def main(argv: list[str] | None = None) -> int:
     p_madd = sub.add_parser("memory-add")
     p_madd.add_argument("--scope", required=True)
     p_madd.add_argument("--content", required=True)
+    p_madd.add_argument("--title", default="")
     p_madd.add_argument("--pinned", action="store_true")
 
     p_mupd = sub.add_parser("memory-update")
@@ -816,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
             return _emit(store.read_item_payload(home, args.scope, args.item_id, subpath=args.subpath))
 
         if cmd == "memory-add":
-            mem = store.add_memory(home, args.scope, content=args.content, pinned=args.pinned)
+            mem = store.add_memory(home, args.scope, content=args.content, title=args.title, pinned=args.pinned)
             return _emit({"ok": True, "memory": mem, "snapshot": store.build_snapshot(home)})
 
         if cmd == "memory-update":

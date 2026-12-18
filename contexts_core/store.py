@@ -1283,7 +1283,7 @@ def preview_private_erase(
         anchor_id = str((mem.get("source_anchor") or {}).get("item_id") or "")
         if anchor_id and anchor_id in matched_ids:
             return True
-        content_cf = str(mem.get("content") or "").casefold()
+        content_cf = _memory_text(mem).casefold()
         return any(term in content_cf for term in terms_cf)
 
     affected_memories = sum(1 for m in state.get("global_memories", []) if _mem_matches(m))
@@ -1365,7 +1365,7 @@ def erase_material(
             anchor_id = str((mem.get("source_anchor") or {}).get("item_id") or "")
             if anchor_id and anchor_id in matched_ids:
                 return True
-            content_cf = str(mem.get("content") or "").casefold()
+            content_cf = _memory_text(mem).casefold()
             return bool(terms_cf) and any(term in content_cf for term in terms_cf)
 
         if matched_ids:
@@ -1524,13 +1524,26 @@ def export_audio_transcript(home: Path, scope: str, item_id: str, destination: s
     return str(dst)
 
 
-def add_memory(home: Path, scope: str, *, content: str, pinned: bool = False, source_anchor: dict | None = None) -> dict:
+def _memory_text(memory: dict) -> str:
+    return f"{memory.get('title') or ''}\n{memory.get('content') or ''}"
+
+
+def memory_title_fields(title: object) -> dict[str, str]:
+    # Older entries omit the key. Keep optional display text separate from the original evidence.
+    if not isinstance(title, str):
+        return {}
+    line = " ".join(title.split())
+    return {"title": line} if line else {}
+
+
+def add_memory(home: Path, scope: str, *, content: str, title: str = "", pinned: bool = False, source_anchor: dict | None = None) -> dict:
     clean = content.strip()
     if not clean:
         raise ValueError("Memory content cannot be empty")
     mem = {
         "id": new_id("mem"),
         "scope": "global" if scope == "global" else "task",
+        **memory_title_fields(title),
         "content": clean,
         "status": "active",
         "pinned": bool(pinned),
@@ -1556,7 +1569,13 @@ def update_memory(home: Path, scope: str, memory_id: str, payload: dict) -> dict
         if target is None:
             raise ValueError(f"Memory not found: {memory_id}")
         if "content" in payload and isinstance(payload["content"], str) and payload["content"].strip():
-            target["content"] = payload["content"].strip()
+            content = payload["content"].strip()
+            if content != target["content"]:
+                target.pop("title", None)
+                target["content"] = content
+        if isinstance(payload.get("title"), str):
+            target.pop("title", None)
+            target.update(memory_title_fields(payload["title"]))
         if "pinned" in payload and isinstance(payload["pinned"], bool):
             target["pinned"] = payload["pinned"]
         if "status" in payload and payload["status"] in ("active", "superseded"):
@@ -1690,7 +1709,7 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
 
     def _check_memories(mem_scope: str, scope_title: str, memories: list[dict]) -> None:
         for m in memories:
-            if q_cf in str(m.get("content", "")).casefold():
+            if q_cf in _memory_text(m).casefold():
                 hits.append({
                     "id": f"mem:{m['id']}",
                     "kind": "memory",
@@ -1698,7 +1717,7 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
                     "scope_title": scope_title,
                     "item_id": (m.get("source_anchor") or {}).get("item_id", ""),
                     "memory_id": m["id"],
-                    "title": m.get("content", "")[:120],
+                    "title": m.get("title") or m.get("content", "")[:120],
                     "snippet": m.get("content", ""),
                     "locator": (m.get("source_anchor") or {}).get("locator", ""),
                 })

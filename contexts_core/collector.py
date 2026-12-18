@@ -215,6 +215,7 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
         new_memories.append({
             "id": mem_id,
             "scope": "global" if kind == "global" else "task",
+            **store.memory_title_fields(raw_m.get("title")),
             "content": content,
             "status": "active",
             "pinned": bool(raw_m.get("pinned", False)),
@@ -307,6 +308,7 @@ def add_memory_with_supersede(
     scope: str,
     content: str,
     *,
+    title: str = "",
     supersedes_ids: list[str] | None = None,
     item_id: str = "",
     locator: str = "",
@@ -339,6 +341,7 @@ def add_memory_with_supersede(
     mem = {
         "id": mem_id,
         "scope": "global" if kind == "global" else "task",
+        **store.memory_title_fields(title),
         "content": clean,
         "status": "active",
         "pinned": bool(pinned),
