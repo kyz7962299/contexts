@@ -4,6 +4,7 @@ import SwiftUI
 private struct DecisionCardModel: Identifiable {
     let id: String
     let title: String
+    let detail: String?
     let sourceLabel: String
     let target: AnchoredPopoverTarget
     let task: ContextTask
@@ -1196,9 +1197,11 @@ struct MenuBarPrimaryView: View {
         let activeMemories = task.memories.filter { $0.isActive && !store.optimisticallyDeletedMemoryIds.contains($0.id) }
         let cards: [DecisionCardModel] = activeMemories.prefix(6).map { mem in
             let anchor = mem.sourceAnchor.flatMap { anc in task.items.first { $0.id == anc.itemId } }
+            let preview = mem.decisionPreview
             return DecisionCardModel(
                 id: "mem:\(mem.id)",
-                title: mem.decisionTitle,
+                title: preview.title,
+                detail: preview.detail,
                 sourceLabel: anchor?.title ?? mem.sourceAnchor?.label ?? task.title,
                 target: .decisionMemory(taskId: task.id, memoryId: mem.id),
                 task: task,
@@ -1987,7 +1990,7 @@ private struct DecisionCardLabelView: View {
     @State private var isHovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 5) {
             Text(verbatim: card.title)
                 .font(.callout.weight(.semibold))
                 .foregroundStyle(.primary)
@@ -1995,6 +1998,15 @@ private struct DecisionCardLabelView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let detail = card.detail {
+                Text(verbatim: detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineSpacing(1.5)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
 
             Spacer(minLength: 2)
 

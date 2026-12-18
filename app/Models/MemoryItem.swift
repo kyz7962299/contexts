@@ -13,20 +13,40 @@ struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
 
     var isActive: Bool { status != "superseded" }
 
-    // Legacy judgments only have a body. Reuse a complete opening clause without
-    // rewriting the stored text or splitting a decimal, version or filename.
-    var decisionTitle: String {
-        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            return title
-        }
+    var decisionTitle: String { decisionPreview.title }
+
+    var decisionPreview: (title: String, detail: String?) {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         var text = trimmed
         if let label = trimmed.prefixMatch(of: /^(?:\p{Han}{2,6}：|[A-Za-z]{3,10}:\s+)/) {
             text = trimmed[label.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        let authored = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let (first, rest) = Self.openingClause(text.isEmpty ? trimmed : text, matching: authored)
+        let heading = authored.isEmpty ? first : authored
+
+        // Skip a repeated headline, including punctuation-only variations.
+        let key = heading.filter { !$0.isPunctuation && !$0.isWhitespace }.lowercased()
+        func repeatsHeading(_ clause: String) -> Bool {
+            let candidate = clause.filter { !$0.isPunctuation && !$0.isWhitespace }.lowercased()
+            return candidate.isEmpty || key.contains(candidate)
+        }
+        var detail = repeatsHeading(first) ? Self.openingClause(rest).first : first
+        if detail.last == "。" { detail.removeLast() }
+        // Prefer a complete thought over clipping a long paragraph in the card.
+        let limit = detail.contains(/\p{Han}/) ? 30 : 56
+        guard detail.count <= limit, !repeatsHeading(detail) else { return (heading, nil) }
+        return (heading, detail)
+    }
+
+    // Legacy judgments only have a body. Reuse a complete opening clause without
+    // rewriting the stored text or splitting a decimal, version or filename.
+    private static func openingClause(_ text: String, matching title: String = "") -> (first: String, rest: String) {
         if let heading = text.prefixMatch(of: /^\*\*(.+?)\*\*/),
            heading.range.upperBound == text.endIndex || "：:，,。；;\n".contains(text[heading.range.upperBound]) {
-            return String(heading.1)
+            return (String(heading.1), String(text[heading.range.upperBound...].drop(while: {
+                $0.isWhitespace || "：:，,。；;".contains($0)
+            })))
         }
         let conditional = text.hasPrefix("如果") || text.hasPrefix("当") || text.hasPrefix("只有")
             || text.hasPrefix("If ") || text.hasPrefix("When ")
@@ -35,10 +55,14 @@ struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
             if match.range.upperBound == text.endIndex { break }
             let clause = text[..<match.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
             let sentenceBreak = match.0.starts(with: /[。；;\n.：:]/)
-            if !sentenceBreak && (conditional || clause.count < 6) { continue }
-            if !clause.isEmpty { return clause }
+            if !sentenceBreak && (conditional || (clause.count < 6 && clause != title)) { continue }
+            if !clause.isEmpty {
+                let keepConnector = !match.0.starts(with: /[。；;\n.：:，,]| — |并且/)
+                let start = keepConnector ? match.range.lowerBound : match.range.upperBound
+                return (clause, text[start...].trimmingCharacters(in: .whitespacesAndNewlines))
+            }
         }
-        return text.isEmpty ? trimmed : text
+        return (text, "")
     }
 
     enum CodingKeys: String, CodingKey {
