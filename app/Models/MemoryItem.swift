@@ -11,7 +11,8 @@ struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
     let supersededById: String
     let sourceAnchor: SourceAnchor?
 
-    var isActive: Bool { status != "superseded" }
+    var isActive: Bool { status == "active" }
+    var isSuperseded: Bool { status == "superseded" }
 
     var decisionTitle: String { decisionPreview.title }
 

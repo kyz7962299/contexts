@@ -4,6 +4,7 @@ import Observation
 
 enum AnchoredPopoverTarget: Equatable, Hashable, Sendable {
     case materialDetail(canonicalKey: String)
+    case decisionList(taskId: String)
     case decisionMemory(taskId: String, memoryId: String)
     case materials(searchFocused: Bool = false)
     case sharedProjects

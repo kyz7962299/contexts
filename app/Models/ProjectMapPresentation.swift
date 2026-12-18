@@ -2,6 +2,34 @@ import Foundation
 
 /// Readable labels for the two project-map surfaces. Keep the underlying map and anchors intact.
 enum ProjectMapPresentation {
+    /// The collected summary and the hand-written map often repeat the same constraint.
+    /// Match only presentation differences and explicit emphasis, never edit distance.
+    static func goalLines(summary: String, background: String) -> [String] {
+        var lines: [String] = []
+        var positions: [String: Int] = [:]
+        for source in [summary, background] {
+            for raw in source.split(whereSeparator: \.isNewline) {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                guard !line.isEmpty else { continue }
+                let text = line.replacing(#/^[-*•]\s+/#, with: "")
+                    .replacing(#/[。.]$/#, with: "")
+                    .replacing(#/[:：]\s*/#, with: "：")
+                // Keep the original wording with the stronger qualifier. Never fold
+                // negatives such as “不严格按照” into “不按照”.
+                let key = text.contains(#/(?:不|非|未|无需|禁止|避免|不必|不得)\s*严格/#)
+                    ? text
+                    : text.replacing(#/严格(?=以|按|依据|遵守|遵循|执行)/#, with: "")
+                if let i = positions[key] {
+                    if key != text { lines[i] = line }
+                } else {
+                    positions[key] = lines.count
+                    lines.append(line)
+                }
+            }
+        }
+        return lines
+    }
+
     struct Step {
         let text: String
         let completed: Bool

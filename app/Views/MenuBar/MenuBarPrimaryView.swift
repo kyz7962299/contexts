@@ -261,7 +261,7 @@ struct MenuBarPrimaryView: View {
     }
 
     private func estimatedPageHeight(for task: ContextTask, showPageDots: Bool) -> CGFloat {
-        let activeCount = min(task.memories.count { $0.isActive && !store.optimisticallyDeletedMemoryIds.contains($0.id) }, 6)
+        let activeCount = min(task.activeMemoryCount, ContextTask.decisionCardLimit)
         let decisionRows = Int(ceil(Double(activeCount) / 2.0))
         let decisionsEstimate: CGFloat = activeCount > 0 ? CGFloat(42 + decisionRows * 98) : 0
         let bottomReserve: CGFloat = showPageDots ? 34 : 12
@@ -910,18 +910,13 @@ struct MenuBarPrimaryView: View {
     // MARK: - Hero Goal
 
     private func goalHeroCard(for task: ContextTask, isActivePage: Bool) -> some View {
-        let wsMap = task.workspaceMap
-        let summaryLines = nonEmptyLines(task.currentSummary)
-        let bgLines = nonEmptyLines(wsMap?.background ?? "")
-        let rawLead = summaryLines.first ?? bgLines.first
-        let splitLead = rawLead.map(splitGlanceableGoal)
+        let lines = ProjectMapPresentation.goalLines(
+            summary: task.currentSummary, background: task.workspaceMap?.background ?? ""
+        )
+        let splitLead = lines.first.map(splitGlanceableGoal)
         let primaryGoal = splitLead?.lead
-        let extraBg = (splitLead?.overflow ?? [])
-            + Array(summaryLines.dropFirst())
-            + bgLines.filter { line in
-                !summaryLines.contains(line) &&
-                line != rawLead && line != primaryGoal && !(splitLead?.overflow.contains(line) ?? false)
-            }
+        let overflow = splitLead?.overflow ?? []
+        let extraBg = overflow + lines.dropFirst().filter { $0 != primaryGoal && !overflow.contains($0) }
 
         let goalPopoverBinding = Binding<Bool>(
             get: { isActivePage && !extraBg.isEmpty && state.isGoalHoverPopoverPresented && state.activePopover == nil },
@@ -1194,8 +1189,8 @@ struct MenuBarPrimaryView: View {
         for task: ContextTask,
         isActivePage: Bool
     ) -> some View {
-        let activeMemories = task.memories.filter { $0.isActive && !store.optimisticallyDeletedMemoryIds.contains($0.id) }
-        let cards: [DecisionCardModel] = activeMemories.prefix(6).map { mem in
+        let activeMemories = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let cards: [DecisionCardModel] = activeMemories.prefix(ContextTask.decisionCardLimit).map { mem in
             let anchor = mem.sourceAnchor.flatMap { anc in task.items.first { $0.id == anc.itemId } }
             let preview = mem.decisionPreview
             return DecisionCardModel(
@@ -1210,15 +1205,44 @@ struct MenuBarPrimaryView: View {
             )
         }
 
-        if !cards.isEmpty {
+        if !cards.isEmpty || task.memories.contains(where: { !$0.isActive }) {
             let rowStarts = Array(stride(from: 0, to: cards.count, by: 2))
 
             VStack(alignment: .leading, spacing: 9) {
                 MenuBarHairlineDivider()
                     .padding(.horizontal, 4)
 
-                sectionLabel(locale.text("关键判断"), systemImage: "checkmark.seal.fill")
-                    .padding(.horizontal, 4)
+                HStack {
+                    sectionLabel(locale.text("关键判断"), systemImage: "checkmark.seal.fill")
+                    Spacer()
+                    let target = AnchoredPopoverTarget.decisionList(taskId: task.id)
+                    Button {
+                        state.togglePopover(target)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(verbatim: decisionCountLabel(activeMemories, shown: cards.count))
+                                .font(.footnote.monospacedDigit())
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(Color.contextsAccentText)
+                        .frame(minHeight: 20)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(NoFlashButtonStyle())
+                    .help(locale.text("查看全部判断与历史，置顶的判断不会被自动替换"))
+                    .appKitPopover(
+                        isPresented: popoverBinding(for: target, isActivePage: isActivePage),
+                        arrowEdge: .trailing,
+                        width: 368,
+                        initialHeight: DecisionListPopoverView.listHeight(for: task),
+                        anchorState: state
+                    ) { resize in
+                        DecisionListPopoverView(task: task, store: store, state: state, resize: resize)
+                            .applyAppLocale()
+                    }
+                }
+                .padding(.horizontal, 4)
 
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 12) {
@@ -1239,6 +1263,18 @@ struct MenuBarPrimaryView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func decisionCountLabel(_ current: [MemoryItem], shown: Int) -> String {
+        if current.isEmpty { return locale.text("历史决策") }
+        if current.count > ContextTask.decisionLimit {
+            return String(format: locale.text("待精简 · %lld 条"), current.count)
+        }
+        if current.count == shown {
+            return String(format: locale.text("现行 %lld 条"), current.count)
+        }
+        let key = current.first?.pinned == true ? "置顶优先 · %lld / %lld" : "最近 %lld 条 · 共 %lld 条"
+        return String(format: locale.text(key), shown, current.count)
     }
 
     private func decisionGridCard(_ card: DecisionCardModel, isActivePage: Bool) -> some View {
@@ -1487,7 +1523,7 @@ struct MenuBarPrimaryView: View {
     private func onboardingCompletionGuideView(_ guide: PostOnboardingGuideContext) -> some View {
         let takeoverPrompt: String = if guide.isBatch {
             String(
-                format: locale.text("请逐项整理以下 %lld 个项目的上下文。每项先运行 ctxs show --cwd \"<工作区路径>\"，依据不足时再定向读取原文。对照已有讨论，按需更新项目地图和有依据的关键判断。除非我明确指定了其他任务，否则逐项列出下一步后停止。"),
+                format: locale.text("请逐项整理以下 %lld 个项目的上下文。每项先运行 ctxs show --cwd \"<工作区路径>\"，依据不足时再定向读取原文。对照已有讨论，按需更新项目地图和有依据的关键判断。每项目最多保留 10 条影响后续决策的现行判断，保护置顶，合并重复项，阶段性细节用 archive_memory_ids 归档。除非我明确指定了其他任务，否则逐项列出下一步后停止。"),
                 guide.tasks.count
             ) + "\n" + guide.tasks.map { "- \($0.title): \($0.workspacePath)" }.joined(separator: "\n")
         } else {
@@ -1900,12 +1936,6 @@ struct MenuBarPrimaryView: View {
             )
         }
         .buttonStyle(NoFlashButtonStyle())
-    }
-
-    private func nonEmptyLines(_ text: String) -> [String] {
-        text.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
     }
 
     private func splitGlanceableGoal(_ text: String) -> (lead: String, overflow: [String]) {

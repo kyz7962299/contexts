@@ -55,6 +55,7 @@ struct WorkspaceOrganizeOutcome: Equatable, Sendable {
     let decisionsAfter: Int
     let indexedBefore: Int
     let indexedAfter: Int
+    var decisionsChanged = false
 
     var goalChanged: Bool {
         !goalAfter.isEmpty && goalAfter != goalBefore
@@ -64,7 +65,7 @@ struct WorkspaceOrganizeOutcome: Equatable, Sendable {
         scoreAfter != scoreBefore
             || (!hadMapBefore && hasMapAfter)
             || goalChanged
-            || decisionsAfter != decisionsBefore
+            || decisionsAfter != decisionsBefore || decisionsChanged
             || indexedAfter != indexedBefore
     }
 
@@ -80,6 +81,8 @@ struct WorkspaceOrganizeOutcome: Equatable, Sendable {
         }
         if decisionsAfter != decisionsBefore {
             parts.append(String(format: locale.text("判断 %+lld"), decisionsAfter - decisionsBefore))
+        } else if decisionsChanged {
+            parts.append(locale.text("已更新关键判断"))
         }
         if indexedAfter != indexedBefore {
             parts.append(String(format: locale.text("资料 %+lld"), indexedAfter - indexedBefore))
@@ -93,7 +96,7 @@ struct WorkspaceOrganizeOutcome: Equatable, Sendable {
 
 private struct TaskChangeBaseline: Equatable {
     let goal: String
-    let inactiveMemoryCount: Int
+    let supersededMemoryCount: Int
     let activeMemoryCount: Int
     let nonActiveItemCount: Int
 }
@@ -379,7 +382,7 @@ final class ContextsStore {
     private func baseline(for task: ContextTask) -> TaskChangeBaseline {
         TaskChangeBaseline(
             goal: primaryGoalLine(for: task),
-            inactiveMemoryCount: task.memories.count { !$0.isActive },
+            supersededMemoryCount: task.memories.count(where: \.isSuperseded),
             activeMemoryCount: task.memories.count { $0.isActive },
             nonActiveItemCount: task.nonSessionItems.count { $0.status != "active" }
         )
@@ -443,13 +446,13 @@ final class ContextsStore {
             }
 
             if let prev = goalBaselineByTaskId[t.id] {
-                if next.inactiveMemoryCount > prev.inactiveMemoryCount {
+                if next.supersededMemoryCount > prev.supersededMemoryCount {
                     appendOrCoalesceNotice(
                         &nextNotices,
                         taskId: t.id,
                         taskTitle: t.title,
                         category: .directionShifted,
-                        delta: next.inactiveMemoryCount - prev.inactiveMemoryCount
+                        delta: next.supersededMemoryCount - prev.supersededMemoryCount
                     )
                     changed = true
                 } else if !next.goal.isEmpty && next.goal != prev.goal {
@@ -936,7 +939,8 @@ final class ContextsStore {
                     decisionsBefore: decisionsBefore,
                     decisionsAfter: updatedTask.activeMemoryCount,
                     indexedBefore: indexedBefore,
-                    indexedAfter: updatedTask.nonSessionItems.count
+                    indexedAfter: updatedTask.nonSessionItems.count,
+                    decisionsChanged: task.memories.filter(\.isActive) != updatedTask.memories.filter(\.isActive)
                 )
                 lastOrganizeOutcomeByTaskId[task.id] = outcome
             }

@@ -823,6 +823,128 @@ struct MaterialDetailPopoverView: View {
     }
 }
 
+struct DecisionListPopoverView: View {
+    @Environment(\.locale) private var locale
+    let task: ContextTask
+    let store: ContextsStore
+    @Bindable var state: MenuBarState
+    let resize: @MainActor (CGFloat) -> Void
+
+    @State private var history = false
+    @State private var selectedID: String?
+    @State private var scrollID: String?
+
+    static func listHeight(for task: ContextTask) -> CGFloat {
+        let count = task.activeMemoryCount > 0 ? task.activeMemoryCount : task.memories.count
+        return listHeight(count: count, hasTabs: task.activeMemoryCount > 0 && task.memories.count > count)
+    }
+
+    private static func listHeight(count: Int, hasTabs: Bool) -> CGFloat {
+        min(432, max(154, CGFloat((hasTabs ? 100 : 58) + count * 56)))
+    }
+
+    var body: some View {
+        let current = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let previous = task.memories.filter { !$0.isActive }
+        let showHistory = current.isEmpty || (history && !previous.isEmpty)
+        let rows = showHistory ? previous : current
+        let selected = rows.first { $0.id == selectedID }
+        let hasTabs = !current.isEmpty && !previous.isEmpty
+        let height = Self.listHeight(count: rows.count, hasTabs: hasTabs)
+
+        PopoverPushContainer(showingDetail: selected != nil) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(locale.text("关键判断"))
+                        .font(.headline)
+                    Spacer()
+                    if task.needsDecisionReview && !task.workspacePath.isEmpty {
+                        Button(locale.text("精简判断")) { state.presentPopover(.workspaceHealth) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                if hasTabs {
+                    LiquidGlassSegmentedControl(
+                        selection: $history,
+                        options: [
+                            .init(value: false, title: String(format: locale.text("现行 %lld 条"), current.count)),
+                            .init(value: true, title: String(format: locale.text("历史 %lld 条"), previous.count)),
+                        ]
+                    )
+                    .onChange(of: history) { scrollID = nil }
+                }
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(rows) { memory in
+                            row(memory)
+                            if memory.id != rows.last?.id { Divider() }
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollPosition(id: $scrollID, anchor: .top)
+            }
+            .padding(14)
+            .onChange(of: height, initial: true) { _, next in resize(next) }
+        } detail: {
+            if let selected {
+                DecisionMemoryPopoverView(
+                    task: task, memory: selected,
+                    anchorItem: selected.sourceAnchor.flatMap { anchor in task.items.first { $0.id == anchor.itemId } },
+                    store: store, state: state, onIdealHeightChange: resize,
+                    onBack: { selectedID = nil }
+                )
+                .id(selected.id)
+            }
+        }
+        .frame(width: 368, alignment: .top)
+    }
+
+    private func row(_ memory: MemoryItem) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                selectedID = memory.id
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: memory.decisionTitle)
+                        .font(.callout.weight(.medium))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        if !memory.isActive {
+                            Text(locale.text(memory.isSuperseded ? "已替代" : "已归档"))
+                        }
+                        Text(verbatim: ContextDateFormatter.relativeDateTime(for: memory.createdAt, locale: locale))
+                    }
+                    .font(.footnote.monospacedDigit())
+                }
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 9)
+                .contentShape(.rect)
+            }
+            .buttonStyle(NoFlashButtonStyle())
+
+            if memory.isActive {
+                let hint = locale.text(memory.pinned ? "取消置顶" : "置顶并保护此判断，整理时保留")
+                Button {
+                    Task {
+                        await store.updateMemory(scope: task.id, memoryId: memory.id, payload: ["pinned": !memory.pinned])
+                    }
+                } label: {
+                    Image(systemName: memory.pinned ? "pin.fill" : "pin")
+                        .foregroundStyle(memory.pinned ? Color.contextsAccentText : .primary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .help(hint)
+                .accessibilityLabel(Text(verbatim: hint))
+            }
+        }
+    }
+}
+
 struct DecisionMemoryPopoverView: View {
     @Environment(\.locale) private var locale
     let task: ContextTask
@@ -831,6 +953,8 @@ struct DecisionMemoryPopoverView: View {
     let store: ContextsStore
     @Bindable var state: MenuBarState
     var onIdealHeightChange: ((CGFloat) -> Void)? = nil
+
+    var onBack: (() -> Void)? = nil
 
     @State private var selectedMaterialKey: String?
     @State private var lastMaterial: UnifiedMaterial?
@@ -991,9 +1115,14 @@ struct DecisionMemoryPopoverView: View {
 
     private var decisionHeaderBar: some View {
         HStack(spacing: 6) {
-            Image(systemName: "checkmark.seal.fill")
-                .foregroundStyle(.primary)
-            Text(locale.text("关键判断"))
+            if let onBack {
+                LiquidGlassCircleIconButton(systemImage: "chevron.left", fontSize: 12, diameter: 26, action: onBack)
+                    .accessibilityLabel(Text(locale.text("返回")))
+            } else {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(.primary)
+            }
+            Text(locale.text(memory.isActive ? "关键判断" : (memory.isSuperseded ? "已替代" : "已归档")))
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.primary)
             Spacer()
@@ -1043,26 +1172,28 @@ struct DecisionMemoryPopoverView: View {
 
                 Spacer(minLength: 8)
 
-                Button {
-                    dismissDecision()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: dismissing ? "checkmark" : "hand.thumbsdown")
-                            .font(.callout.weight(dismissing ? .semibold : .medium))
-                        Text(locale.text(dismissing ? "已不采纳" : "不采纳"))
-                            .font(.callout.weight(.medium))
+                if memory.isActive {
+                    Button {
+                        dismissDecision()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: dismissing ? "checkmark" : "hand.thumbsdown")
+                                .font(.callout.weight(dismissing ? .semibold : .medium))
+                            Text(locale.text(dismissing ? "已不采纳" : "不采纳"))
+                                .font(.callout.weight(.medium))
+                        }
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .menuBarGlassCapsule()
                     }
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .menuBarGlassCapsule()
-                }
-                .buttonStyle(NoFlashButtonStyle())
-                .allowsHitTesting(!dismissing)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("decisionPopover")) } action: { rect in
-                    let next = normalizedPoint(from: rect)
-                    DispatchQueue.main.async {
-                        if abs(dismissButtonOrigin.x - next.x) >= 0.005 || abs(dismissButtonOrigin.y - next.y) >= 0.005 {
-                            dismissButtonOrigin = next
+                    .buttonStyle(NoFlashButtonStyle())
+                    .allowsHitTesting(!dismissing)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("decisionPopover")) } action: { rect in
+                        let next = normalizedPoint(from: rect)
+                        DispatchQueue.main.async {
+                            if abs(dismissButtonOrigin.x - next.x) >= 0.005 || abs(dismissButtonOrigin.y - next.y) >= 0.005 {
+                                dismissButtonOrigin = next
+                            }
                         }
                     }
                 }
@@ -1771,7 +1902,7 @@ struct ProjectHistoryPopoverView: View {
         var entries: [DirectionShiftEntry] = []
 
         // 1. Superseded goal/strategy memories -> show original direction vs new replacement
-        for mem in task.memories where !mem.isActive {
+        for mem in task.memories where mem.isSuperseded {
             let replacement = task.memories.first { $0.id == mem.supersededById }
             let anchorItem = mem.sourceAnchor.flatMap { anc in task.items.first { $0.id == anc.itemId } }
             let mat = anchorItem.flatMap { store.materialsByKey[$0.resolvedCanonicalKey] }
@@ -3656,7 +3787,7 @@ struct WorkspaceHealthPopoverView: View {
     }
 
     private var needsAgentOrganization: Bool {
-        task.needsInitialOrganization || !health.hasProjectMap || !health.hasGoal || health.projectMapOversized == true
+        task.needsDecisionReview || task.needsInitialOrganization || !health.hasProjectMap || !health.hasGoal || health.projectMapOversized == true
     }
 
     private var activeHeight: CGFloat {
@@ -3664,6 +3795,9 @@ struct WorkspaceHealthPopoverView: View {
     }
 
     private var healthSummaryLine: String {
+        if task.needsDecisionReview {
+            return locale.text("现行判断超过 10 条。整理时会保留置顶判断，合并重复项，将阶段性细节归档。")
+        }
         if health.projectMapOversized == true {
             return locale.text("项目地图超过 150 行。整理时会将详细历程与长期理念分开归档，并保留原文链接。")
         }
