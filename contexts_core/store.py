@@ -290,9 +290,14 @@ def _fts_connect(home: Path) -> sqlite3.Connection:
 
 def index_item_text(home: Path, scope_id: str, item: dict, extracted: dict | None = None) -> None:
     info = extracted if extracted is not None else denoiser.extract_for_index_and_collect(item)
+    _index_text_batch(home, scope_id, [(item, info)])
+
+
+def _index_text_batch(home: Path, scope_id: str, entries: list[tuple[dict, dict]]) -> None:
     with closing(_fts_connect(home)) as conn, conn:
-        conn.execute("DELETE FROM fts_docs WHERE scope_id = ? AND item_id = ?", (scope_id, item["id"]))
-        _insert_indexed_item(conn, scope_id, item, info)
+        for item, info in entries:
+            conn.execute("DELETE FROM fts_docs WHERE scope_id = ? AND item_id = ?", (scope_id, item["id"]))
+            _insert_indexed_item(conn, scope_id, item, info)
 
 
 INDEX_BODY_LIMIT = 500_000
@@ -892,6 +897,14 @@ def add_path_items(
         if added or state_touched:
             save_state(home, state)
 
+    if len(to_index) > 1:
+        try:
+            _index_text_batch(home, scope, to_index)
+        except Exception:
+            # The transaction rolled back. Retry separately so good files remain searchable.
+            pass
+        else:
+            to_index.clear()
     for item, extracted in to_index:
         try:
             index_item_text(home, scope, item, extracted)
