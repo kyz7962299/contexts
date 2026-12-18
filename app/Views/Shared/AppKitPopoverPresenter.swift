@@ -59,7 +59,6 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
         private var contentBuilder: ((@escaping @MainActor (CGFloat) -> Void) -> PopoverContent)?
 
         private var isSyncScheduled = false
-        private var isClosingProgrammatically = false
         private var isTornDown = false
         private var presentRetryCount = 0
         private var pendingResizeWorkItem: DispatchWorkItem?
@@ -161,7 +160,6 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
 
                 self.popover = pop
                 self.hostingController = host
-                self.isClosingProgrammatically = false
 
                 pop.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
                 if NSApp.isActive {
@@ -169,7 +167,7 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
                 }
                 updateSecondaryAnchorAsync(hostView: host.view)
             } else {
-                closePopoverIfShown(programmatically: true)
+                closePopoverIfShown()
             }
         }
 
@@ -218,16 +216,15 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
             }
         }
 
-        private func closePopoverIfShown(programmatically: Bool) {
-            let oldHostView = hostingController?.view
-            if let pop = popover, pop.isShown {
-                isClosingProgrammatically = programmatically
-                pop.close()
-            } else {
-                popover = nil
-                hostingController = nil
-            }
-            clearSecondaryAnchorAsync(matching: oldHostView)
+        private func closePopoverIfShown() {
+            guard let pop = popover else { return }
+            // A close animation can finish after the next presentation. The binding
+            // already requested this close, so only user dismissals need a delegate.
+            pop.delegate = nil
+            clearSecondaryAnchorAsync(matching: hostingController?.view)
+            popover = nil
+            hostingController = nil
+            if pop.isShown { pop.close() }
         }
 
         func teardown() {
@@ -236,7 +233,7 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
             pendingResizeWorkItem = nil
             desiredPresented = false
             contentBuilder = nil
-            closePopoverIfShown(programmatically: true)
+            closePopoverIfShown()
             anchorView = nil
         }
 
@@ -249,22 +246,14 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
         }
 
         func popoverDidClose(_ notification: Notification) {
-            let wasProgrammatic = isClosingProgrammatically
-            isClosingProgrammatically = false
-            let closedHostView = hostingController?.view
+            clearSecondaryAnchorAsync(matching: hostingController?.view)
             popover = nil
             hostingController = nil
-            clearSecondaryAnchorAsync(matching: closedHostView)
-
-            if !wasProgrammatic {
-                desiredPresented = false
-                if !isTornDown {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, !self.isTornDown else { return }
-                        if self.isPresentedBinding.wrappedValue {
-                            self.isPresentedBinding.wrappedValue = false
-                        }
-                    }
+            desiredPresented = false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isTornDown else { return }
+                if self.isPresentedBinding.wrappedValue {
+                    self.isPresentedBinding.wrappedValue = false
                 }
             }
         }
