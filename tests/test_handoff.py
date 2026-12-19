@@ -57,7 +57,7 @@ class HandoffTests(unittest.TestCase):
         def message(role, body):
             return json.dumps({"type": "response_item", "payload": {"role": role, "type": "message",
                               "content": [{"type": "input_text", "text": body}]}})
-        path.write_text(message("assistant", "允许外借") + "\n" + message("user", "暂不允许外借。"))
+        path.write_text(message("assistant", "允许外借") + "\n" + message("user", "说明。" * 120 + "暂不允许外借。"))
         source, = store.add_path_items(self.home, self.tid, [str(path)])
         collector.add_memory_with_supersede(self.home, self.tid, "馆藏权限",
                                             item_id=source["id"], locator="Turn 2", quote="允许外借")
@@ -65,6 +65,26 @@ class HandoffTests(unittest.TestCase):
         anchor = data["decisions"][0]["source"]
         self.assertEqual((anchor["locator"], anchor["source_role"], anchor["quote"]),
                          ("Turn 2", "user", "暂不允许外借。"))
+        self.assertIn("暂不允许外借。", self.cli("show", self.tid))
+
+    def test_targeted_lookup_keeps_independent_user_correction(self):
+        path = self.ws / "rollout.jsonl"
+        path.write_text(json.dumps({"type": "response_item", "payload": {"role": "user", "type": "message",
+                        "content": [{"type": "input_text", "text": "暂不允许外借。"}]}}))
+        store.add_path_items(self.home, self.tid, [str(path)])
+        item = store.add_paste_item(self.home, self.tid, text="允许外借。")
+        collector.add_memory_with_supersede(self.home, self.tid, "允许外借", item_id=item["id"], quote="允许外借。")
+        packet = json.loads(self.cli("handoff", self.tid, "--need", "邮寄", "--need", "到付", "--need", "保险",
+                                     "--need", "日期", "--need", "外借", "--json"))
+        self.assertEqual(packet["decisions"][0]["content"], "允许外借")
+        self.assertEqual(packet["leads"][0]["source_role"], "user")
+        self.assertIn("暂不允许外借。", packet["leads"][0]["snippet"])
+
+    def test_summary_constraints_are_not_next_steps(self):
+        collector.apply_collect_payload(self.home, self.tid, {"map_summary": "整理馆藏\n只允许草稿"})
+        packet = json.loads(self.cli("handoff", self.tid, "--json"))
+        self.assertIn("只允许草稿", packet["goal"])
+        self.assertFalse(packet["next_steps"])
 
     def test_targeted_lookup_deduplicates_and_reports_missing_facts(self):
         item = store.add_paste_item(self.home, self.tid, text="差异填在归还单背面。")
@@ -98,3 +118,9 @@ class HandoffTests(unittest.TestCase):
         targeted = json.loads(self.cli("handoff", self.tid, "--need", "Approved", "--json"))
         self.assertEqual(targeted["unmatched"], ["Approved"])
         self.assertFalse(targeted["leads"])
+        (self.ws / "PROJECT_MAP.md").write_text("# Project\n## 现阶段目标\n手写目标\n## 下一步\n- 核对清单\n")
+        for command in ["show", "handoff"]:
+            result = self.cli(command, self.tid)
+            self.assertIn("手写目标", result)
+            self.assertIn("核对清单", result)
+            self.assertNotIn("Approved", result)

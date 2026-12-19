@@ -54,3 +54,12 @@ def reviewed_map(saved: dict, items: list[dict]) -> dict:
         if reason := review_reason(anchor, by_id):
             return dict(saved, review_reason=reason)
     return saved
+
+
+def current_decision(record: dict, records: dict[str, dict]) -> dict | None:
+    """Follow a correction chain without promoting archived or broken links."""
+    seen = set()
+    while record and record.get("status") == "superseded" and record["id"] not in seen:
+        seen.add(record["id"])
+        record = records.get(record.get("superseded_by_id"))
+    return record if record and record.get("status", "active") == "active" else None

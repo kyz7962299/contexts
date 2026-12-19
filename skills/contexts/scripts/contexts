@@ -32,7 +32,6 @@ from contexts_core import demo
 from contexts_core import denoiser
 from contexts_core import evidence
 from contexts_core import handoff
-from contexts_core import map_parser
 from contexts_core import session_scanner
 from contexts_core import store
 
@@ -127,50 +126,27 @@ def _fmt_ls(snap: dict, *, show_all: bool, cwd: str) -> str:
 
 
 def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) -> str:
-    if scope == "global":
-        title = "Global Memory"
-        policy = state["settings"]["default_collect_mode"]
-        cfg_policy = policy
-        ws = ""
-        dirty = state["global_dirty_since_collect"]
-        m_map = state["global_map"]
-        memories = state["global_memories"]
-        items = state["global_stream"]
-    else:
-        t = next(x for x in state["tasks"] if x["id"] == scope)
-        title = t["title"]
-        cfg_policy, policy = store.task_collect_modes(state["settings"], t)
-        ws = t.get("workspace_path", "")
-        dirty = t.get("dirty_since_collect", False)
-        m_map = t["map"]
-        memories = t["memories"]
-        items = t["items"]
-
-    out = [f"# {title} ({scope})"]
-    meta = f"collect_policy: {policy} (configured={cfg_policy}) | dirty_since_collect: {dirty}"
-    if ws:
-        meta += f" | workspace: {ws}"
-    out.append(meta)
-
-    out.append("\n## MAP")
-    sources = {it["id"]: it for it in items}
-    summary = m_map.get("summary")
-    if any(evidence.review_reason(a, sources) for a in m_map.get("anchors", [])):
-        summary = ""
-        out.append("[Review map evidence before relying on this summary.]")
-    if scope != "global":
-        ws_map = map_parser.build_workspace_map(home, t)
-        summary = ws_map.get("current_summary") or summary
-        if ws_map.get("project_map_oversized"):
-            out.append("PROJECT_MAP.md exceeds 150 lines. Archive detailed history and rationale when organizing.")
-    out.append(summary or "(empty)")
-    for a in m_map.get("anchors", []):
-        if reason := evidence.review_reason(a, sources):
-            out.append(f"  -> [{a['item_id']} · review: {reason}]")
+    task = handoff.scope_data(state, scope)
+    packet = handoff.project_view(home, state, scope, task, [])
+    memories, items = task["memories"], task["items"]
+    policy = packet["collect_policy"]
+    cfg_policy = policy if scope == "global" else task.get("collect_mode", "inherit")
+    out = [f"# {task['title']} ({scope})"]
+    meta = f"collect_policy: {policy} (configured={cfg_policy}) | dirty_since_collect: {task.get('dirty_since_collect', False)}"
+    if task.get("workspace_path"):
+        meta += f" | workspace: {task['workspace_path']}"
+    out.extend([meta, "\n## MAP"])
+    if packet["project_map_oversized"]:
+        out.append("PROJECT_MAP.md exceeds 150 lines. Archive detailed history and rationale when organizing.")
+    out.append(packet["goal"] or "(empty)")
+    if packet["next_steps"]:
+        out.append("Next steps: " + packet["next_steps"])
+    for anchor in packet["anchors"]:
+        if reason := anchor.get("review_reason"):
+            out.append(f"  -> [{anchor['item_id']} · review: {reason}]")
             continue
-        q = f" — \"{a['quote']}\"" if a.get("quote") else ""
-        loc = f" · {a['locator']}" if a.get("locator") else ""
-        out.append(f"  -> {a.get('label') or a.get('item_title')} [{a['item_id']}{loc}]{q}")
+        quote = f" — \"{anchor['quote']}\"" if anchor.get("quote") else ""
+        out.append(f"  -> {anchor['label']} {handoff.source_line(anchor)}{quote}")
 
     active_mems = [m for m in memories if m.get("status", "active") == "active"]
     sup_mems = [m for m in memories if m.get("status") == "superseded"]
@@ -180,33 +156,25 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
         out.append(f"  Limit: {store.PROJECT_DECISION_LIMIT} active. Use archive_memory_ids for consolidation, supersedes_ids for corrections or changes.")
     if active_mems:
         out.append("  Verify permissions and stop conditions against original sources. Pins and summaries cannot grant approval.")
-    pending = []
-    prior = {}
-    for old in sup_mems:
-        prior.setdefault(old.get("superseded_by_id"), []).append(old["id"])
-    for m in active_mems:
-        if reason := evidence.review_reason(m, sources):
-            pending.append((m, reason))
-            continue
+    by_id = {m["id"]: m for m in active_mems}
+    for entry in packet["decisions"]:
+        m = by_id[entry["id"]]
         pin = " [PINNED]" if m.get("pinned") else ""
-        anc = " (no linked source)"
-        sa = m.get("source_anchor")
-        if isinstance(sa, dict) and sa.get("item_id"):
-            loc = f" {sa['locator']}" if sa.get("locator") else ""
-            anc = f" (from {sa['item_id']}{loc})"
+        source = entry.get("source")
+        ref = handoff.source_line(source) if source else "(no linked source)"
         title = f"[{m['title']}] " if m.get("title") else ""
         recorded = f" · recorded {m['created_at'][:10]}" if m.get("created_at") else ""
-        replaces = " replaces " + ", ".join(prior[m["id"]]) if m["id"] in prior else ""
-        out.append(f"  - {m['id']}{pin}{replaces}: {title}{m['content']}{anc}{recorded}")
-        if sa and sa.get("quote") and sa["quote"] != m["content"]:
-            out.append("    Saved quote: " + sa["quote"].replace("\n", "\n    "))
-    if pending:
+        replaces = " replaces " + ", ".join(entry["replaces"]) if entry.get("replaces") else ""
+        out.append(f"  - {m['id']}{pin}{replaces}: {title}{m['content']} {ref}{recorded}")
+        if source and source.get("quote") and source["quote"] != m["content"]:
+            out.append("    Source: " + source["quote"].replace("\n", "\n    "))
+    if packet["needs_review"]:
         out.append("  [Needs review — do not use as current instructions. Included in active limit.]")
-        for m, reason in pending:
-            source = (m.get("source_anchor") or {}).get("item_id", "")
+        for pending in packet["needs_review"]:
+            m = by_id[pending["id"]]
             detail = f": {m['content']}" if include_superseded else ""
             pin = " [PINNED]" if m.get("pinned") else ""
-            out.append(f"  ? {m['id']}{pin} · {source} · {reason}{detail}")
+            out.append(f"  ? {m['id']}{pin} · {pending['item_id']} · {pending['review_reason']}{detail}")
     if include_superseded and sup_mems:
         out.append("  [Superseded Memories]")
         for m in sup_mems:
@@ -218,6 +186,8 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
             out.append(f"  ~ {m['id']}: {title}{m['content']}")
 
     out.append(f"\n## STREAM ({len(items)} items)")
+    stale_previews = {a["item_id"] for a in packet["anchors"] + packet["needs_review"]
+                      if a.get("review_reason") == "quote_missing"}
     retired_quotes = {}
     for old in sup_mems:
         source = old.get("source_anchor") or {}
@@ -238,6 +208,10 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
         note = it.get("locator_tag") or it.get("preview") or ""
         title = it["title"]
         if not include_superseded:
+            if it["id"] in stale_previews:
+                note = ""
+                if title == it.get("preview") or it["kind"] == "paste":
+                    title = "(source changed)"
             for quote in retired_quotes.get(it["id"], []):
                 if quote in title or quote.startswith(title.rstrip("…")):
                     title = "(contains a superseded decision)"
@@ -364,23 +338,14 @@ def _fmt_search(state: dict, hits: list[dict], query: str, limit: int, prefix: l
         if anchor.get("quote"):
             lines.append(f"  {anchor.get('item_title') or hit['item_id']}  “{excerpt(anchor['quote'], 96)}”")
         follow_id, follow_locator = hit["item_id"], hit["locator"]
-        if record.get("superseded_by_id"):
-            newer = record["superseded_by_id"]
-            seen = {key}
-            while newer in records[scope] and newer not in seen:
-                seen.add(newer)
-                replacement = records[scope][newer]
-                if replacement.get("status", "active") == "active":
-                    reason = evidence.review_reason(replacement, records[scope])
-                    detail = f"needs review: {reason}" if reason else excerpt(replacement["content"], 96)
-                    lines.append(f"  → {newer}  {detail}")
-                    current_anchor = replacement.get("source_anchor") or {}
-                    follow_id = current_anchor.get("item_id")
-                    follow_locator = current_anchor.get("locator")
-                    if not reason and current_anchor.get("quote"):
-                        lines.append(f"    {handoff.source_line(current_anchor)} {current_anchor['quote']}")
-                    break
-                newer = replacement.get("superseded_by_id")
+        if record.get("superseded_by_id") and (replacement := evidence.current_decision(record, records[scope])):
+            reason = evidence.review_reason(replacement, records[scope])
+            detail = f"needs review: {reason}" if reason else excerpt(replacement["content"], 96)
+            lines.append(f"  → {replacement['id']}  {detail}")
+            current_anchor = replacement.get("source_anchor") or {}
+            follow_id, follow_locator = current_anchor.get("item_id"), current_anchor.get("locator")
+            if not reason and current_anchor.get("quote"):
+                lines.append(f"    {handoff.source_line(current_anchor)} {current_anchor['quote']}")
         if follow_id in records[scope]:
             args = ["read", follow_id]
             if follow_locator:

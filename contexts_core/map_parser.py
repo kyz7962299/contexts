@@ -10,7 +10,7 @@ import subprocess
 
 from contexts_core import evidence
 
-_CACHE_VERSION = 5
+_CACHE_VERSION = 6
 PROJECT_MAP_LINE_LIMIT = 150
 _CODE_EXTENSIONS = {".swift", ".py", ".ts", ".tsx", ".js", ".jsx"}
 _TREE_ENTRY_RE = re.compile(r"^[\s│├└─]+([^\s#]+?)(?:/\s*(?:#\s*(.*))?|\s*(?:#\s*(.*))?)$")
@@ -173,14 +173,14 @@ def _parse_project_map(path: Path) -> dict:
             priority = 2
         elif heading.startswith(("项目目标", "目标与", "project goal", "project objective")) or heading in ("目标", "goal", "goals"):
             priority = 1
-        if priority and priority >= goal_priority and not is_milestone_heading:
+        if priority and priority >= goal_priority and (priority == 2 or not is_milestone_heading):
             goal, goal_priority = content, priority
         if not background and (title == "__intro__" or any(k in tl for k in ("项目", "阅读入口", "背景", "目标", "map", "存档", "概况"))):
             if not is_milestone_heading:
                 background = content
         if not conventions and any(k in tl for k in ("关键决策", "约定", "分工", "where each", "决策", "原则", "迁移记录")):
             conventions = content
-        if not next_steps and any(k in tl for k in ("下一步", "resume", "next", "待办", "todo", "计划")):
+        if not next_steps and re.match(r"^(?:下一步|待办|next steps?\b|todo\b|to-do\b)", heading):
             next_steps = content
         if not milestones and is_milestone_heading:
             milestones = [ln for ln in content.splitlines() if ln]
@@ -435,7 +435,6 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         summary = ""
     summary_lines = [ln.strip() for ln in summary.splitlines() if ln.strip()]
     fallback_bg = summary_lines[0] if summary_lines else ""
-    fallback_next = "\n".join(summary_lines[1:]) if len(summary_lines) > 1 else ""
 
     background = parsed_proj.get("background") or fallback_bg
     # Keep a newer explicit collect, but do not let an old summary hide a hand-edited goal.
@@ -448,7 +447,6 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         if use_file:
             summary = ""
     conventions = parsed_proj.get("conventions") or ""
-    next_steps = parsed_proj.get("next_steps") or fallback_next
     if not conventions:
         mems = [m.get("content", "") for m in task.get("memories", [])
                 if m.get("status", "active") == "active" and not evidence.review_reason(m, sources)]
@@ -464,7 +462,7 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         "code_map_path": str(code_map_path) if code_map_path else "",
         "background": background,
         "conventions": conventions,
-        "next_steps": next_steps,
+        "next_steps": parsed_proj.get("next_steps", ""),
         "milestones": list(parsed_proj.get("milestones") or []),
         "code_modules": parsed_code,
     }
