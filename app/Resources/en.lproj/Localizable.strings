@@ -107,6 +107,10 @@
 "新建事项…" = "New Task…";
 "显示或隐藏右侧阅读栏" = "Show or Hide Reader Pane";
 "显示模式" = "View Mode";
+"显示位置" = "Show Contexts in";
+"菜单栏" = "Menu Bar";
+"程序坞" = "Dock";
+"两处" = "Both";
 "显示语言" = "Language";
 "暂停" = "Pause";
 "暂无现行记忆，可直接在下方补充，或由「整合」从原话中提炼。" = "No active memories yet. Add one below or let your external Agent record them via CLI.";
@@ -760,7 +764,7 @@
 "无法切换演示语言" = "Couldn’t switch the demo language";
 "载入演示状态" = "Loaded demo state";
 "光波音效" = "Ripple sound";
-"仅在主面板展开时播放。收起后只显示菜单栏动效。" = "Sound plays only while the main panel is open. When closed, only the menu bar icon animates.";
+"仅在主面板展开时播放。" = "Sound plays only while the main panel is open.";
 "根据会话中的写入记录、文件时间和作者信息判断。接手的项目可能缺少早期记录，筛选结果可能不准确。" = "Based on session writes, file timestamps, and author metadata. Earlier records may be missing in inherited projects, so the results may be inaccurate.";
 "项目地图超过 150 行。整理时会将详细历程与长期理念分开归档，并保留原文链接。" = "The project map exceeds 150 lines. Organizing will archive detailed history and principles separately and link to them.";
 "项目地图过长，建议整理" = "The project map is too long. Organize to shorten it.";

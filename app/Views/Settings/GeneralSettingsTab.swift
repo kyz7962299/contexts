@@ -15,6 +15,7 @@ struct GeneralSettingsTab: View {
     let snapshot: AppSnapshot
     let store: ContextsStore
     @Bindable var updateManager: AppUpdateManager
+    let navigation: SettingsNavigation
 
     @State private var collectMode: GlobalCollectMode = .manual
     @State private var autoOrganizeMode: AutoOrganizeMode = .onSession
@@ -22,8 +23,20 @@ struct GeneralSettingsTab: View {
     @State private var didSyncInitialSettings = false
 
     var body: some View {
+        ScrollViewReader { proxy in
+            generalForm
+                .onChange(of: navigation.pendingSoftwareUpdate, initial: true) { _, requested in
+                    guard requested else { return }
+                    proxy.scrollTo("softwareUpdateStatus", anchor: .center)
+                    navigation.pendingSoftwareUpdate = false
+                }
+        }
+    }
+
+    private var generalForm: some View {
         Form {
             Section {
+                AppIconPlacementPicker()
                 Picker(locale.text("显示语言"), selection: $appLanguageRaw) {
                     Text(locale.text("跟随系统")).tag(AppLanguage.system.rawValue)
                     Text(verbatim: "简体中文").tag(AppLanguage.zhHans.rawValue)
@@ -31,7 +44,7 @@ struct GeneralSettingsTab: View {
                 }
                 Toggle(locale.text("光波音效"), isOn: $shockwaveSoundEnabled)
             } footer: {
-                Text(locale.text("仅在主面板展开时播放。收起后只显示菜单栏动效。"))
+                Text(locale.text("仅在主面板展开时播放。"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -110,6 +123,7 @@ struct GeneralSettingsTab: View {
                     updatePrimaryActionButton
                         .fixedSize()
                 }
+                .id("softwareUpdateStatus")
             } header: {
                 Text(locale.text("软件更新"))
             } footer: {

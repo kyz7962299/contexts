@@ -1,17 +1,28 @@
 import SwiftUI
 
-struct ContextsSettingsView: View {
-    private enum SettingsTab: Hashable {
+@MainActor @Observable
+final class SettingsNavigation {
+    enum SettingsTab: Hashable {
         case general
         case agentAccess
         case debug
     }
 
+    var selectedTab: SettingsTab = .general
+    var pendingSoftwareUpdate = false
+
+    func showSoftwareUpdate() {
+        selectedTab = .general
+        pendingSoftwareUpdate = true
+    }
+}
+
+struct ContextsSettingsView: View {
     @Environment(\.locale) private var locale
     let store: ContextsStore
     let updateManager: AppUpdateManager
+    @State var navigation = SettingsNavigation()
     var onOpenPrimaryPopover: (() -> Void)? = nil
-    @State private var selectedTab: SettingsTab = .general
 
     private var showsDebugTab: Bool {
         let bundleId = Bundle.main.bundleIdentifier ?? "local.contexts.app"
@@ -20,11 +31,12 @@ struct ContextsSettingsView: View {
     }
 
     var body: some View {
+        @Bindable var navigation = navigation
         Group {
             if let snapshot = store.snapshot {
-                TabView(selection: $selectedTab) {
+                TabView(selection: $navigation.selectedTab) {
                     Tab(locale.text("通用"), systemImage: "gearshape", value: .general) {
-                        GeneralSettingsTab(snapshot: snapshot, store: store, updateManager: updateManager)
+                        GeneralSettingsTab(snapshot: snapshot, store: store, updateManager: updateManager, navigation: navigation)
                     }
                     Tab(locale.text("Agent 接入"), systemImage: "sparkles.rectangle.stack", value: .agentAccess) {
                         CLISkillSettingsTab()
