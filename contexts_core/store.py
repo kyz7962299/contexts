@@ -19,6 +19,7 @@ from contexts_core import demo
 from contexts_core import denoiser
 from contexts_core import evidence
 from contexts_core import map_parser
+from contexts_core import retrieval
 from contexts_core import session_analytics
 from contexts_core import workspace_index
 
@@ -1823,124 +1824,62 @@ def _commit_session_batch(home: Path, scope: str, changes: dict[tuple[str, str],
 
 
 def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
-    q = query.strip()
-    if not q:
-        return []
-    state = _refresh_session_index(home, load_state(home), scope)
-    hits: list[dict] = []
-    q_cf = q.casefold()
+    return search_contexts_batch(home, [query], scope).get(query.strip(), [])
 
-    def _check_memories(mem_scope: str, scope_title: str, memories: list[dict], items: list[dict]) -> None:
+
+def search_contexts_batch(home: Path, queries: list[str], scope: str = "") -> dict[str, list[dict]]:
+    """Share session refresh, candidate reads and source checks across related queries."""
+    hits = {q.strip(): [] for q in queries if q.strip()}
+    if not hits:
+        return {}
+    state = _refresh_session_index(home, load_state(home), scope)
+    streams = [("global", "Global Memory", state["global_stream"], state["global_memories"], state["global_map"])]
+    streams.extend((t["id"], t["title"], t["items"], t["memories"], t["map"]) for t in state["tasks"])
+    titles, indexed_items, quotes = {}, {}, {}
+    for sid, title, items, memories, saved_map in streams:
+        if scope and scope != sid:
+            continue
+        titles[sid] = title
         sources = {it["id"]: it for it in items}
+        indexed_items.update({(sid, iid): item for iid, item in sources.items()})
+        for record in [*memories, *saved_map.get("anchors", [])]:
+            anchor = record.get("source_anchor") or record
+            quote = anchor.get("quote")
+            if (record.get("status", "active") == "active" and quote and anchor.get("item_id")
+                    and not evidence.review_reason(record, sources)):
+                quotes.setdefault((sid, anchor["item_id"]), []).append(quote)
         for m in memories:
-            if q_cf in _memory_text(m).casefold():
-                hits.append({
+            text = _memory_text(m)
+            folded = text.casefold()
+            for q in hits:
+                if not all(term.casefold() in folded for term in q.split()):
+                    continue
+                anchor = m.get("source_anchor") or {}
+                hit = {
                     "id": f"mem:{m['id']}",
                     "kind": "memory",
                     "status": m.get("status", "active"),
                     "review_reason": evidence.review_reason(m, sources),
-                    "scope_id": mem_scope,
-                    "scope_title": scope_title,
-                    "item_id": (m.get("source_anchor") or {}).get("item_id", ""),
+                    "scope_id": sid,
+                    "scope_title": title,
+                    "item_id": anchor.get("item_id", ""),
                     "memory_id": m["id"],
                     "title": m.get("title") or m.get("content", "")[:120],
                     "snippet": m.get("content", ""),
-                    "locator": (m.get("source_anchor") or {}).get("locator", ""),
-                })
+                    "locator": anchor.get("locator", ""),
+                }
+                if retrieval.partial_number(q, text):
+                    hit["partial_number"] = True
+                hits[q].append(hit)
 
-    if not scope or scope == "global":
-        _check_memories("global", "Global Memory", state.get("global_memories", []), state["global_stream"])
-    for t in state.get("tasks", []):
-        if scope and t["id"] != scope:
-            continue
-        _check_memories(t["id"], t["title"], t.get("memories", []), t["items"])
-
-    task_titles = {t["id"]: t["title"] for t in state.get("tasks", [])}
-    task_titles["global"] = "Global Memory"
-    indexed_items = {
-        (t["id"], i["id"]): i for t in state.get("tasks", []) for i in t.get("items", [])
-    }
-    indexed_items.update({("global", i["id"]): i for i in state.get("global_stream", [])})
-
-    # FTS5 query (escape double quotes for safe phrase/token matching)
-    safe_tokens = [tok.replace('"', "") for tok in q.split() if tok.replace('"', "")]
-    if safe_tokens:
-        fts_query = " ".join(f'"{tok}"' for tok in safe_tokens)
-        seen_item_keys: set[tuple[str, str]] = set()
-        conn = _fts_connect(home)
-        try:
-            sql = (
-                "SELECT scope_id, item_id, title, snippet(fts_docs, 3, '«', '»', '…', 18) "
-                "FROM fts_docs WHERE fts_docs MATCH ?"
-            )
-            params: list = [fts_query]
-            if scope:
-                sql += " AND scope_id = ?"
-                params.append(scope)
-            for row in conn.execute(sql, params):
-                sc_id, it_id, title, snip = row
-                if (sc_id, it_id) not in indexed_items or (sc_id, it_id) in seen_item_keys:
-                    continue
-                if len(seen_item_keys) >= 40:
-                    break
-                seen_item_keys.add((sc_id, it_id))
-                hits.append({
-                    "id": f"item:{sc_id}:{it_id}",
-                    "kind": "item",
-                    "scope_id": sc_id,
-                    "scope_title": task_titles.get(sc_id, sc_id),
-                    "item_id": it_id,
-                    "memory_id": "",
-                    "title": title,
-                    "snippet": snip or "",
-                    "locator": "",
-                })
-
-            # Fallback substring search for CJK phrases where unicode61 merges runs without spaces
-            if any(ord(ch) > 127 for ch in q) or not seen_item_keys:
-                esc_q = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                like_pat = f"%{esc_q}%"
-                like_sql = "SELECT scope_id, item_id, title, body FROM fts_docs WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')"
-                like_params: list = [like_pat, like_pat]
-                if scope:
-                    like_sql += " AND scope_id = ?"
-                    like_params.append(scope)
-                for sc_id, it_id, title, body in conn.execute(like_sql, like_params):
-                    if (sc_id, it_id) not in indexed_items or (sc_id, it_id) in seen_item_keys:
-                        continue
-                    if len(seen_item_keys) >= 40:
-                        break
-                    seen_item_keys.add((sc_id, it_id))
-                    body_str = str(body or "")
-                    idx = body_str.casefold().find(q_cf)
-                    if idx >= 0:
-                        start = max(0, idx - 36)
-                        end = min(len(body_str), idx + len(q) + 64)
-                        snip = ("…" if start > 0 else "") + body_str[start:end].replace("\n", " ") + ("…" if end < len(body_str) else "")
-                    else:
-                        snip = body_str[:100].replace("\n", " ")
-                    hits.append({
-                        "id": f"item:{sc_id}:{it_id}",
-                        "kind": "item",
-                        "scope_id": sc_id,
-                        "scope_title": task_titles.get(sc_id, sc_id),
-                        "item_id": it_id,
-                        "memory_id": "",
-                        "title": title,
-                        "snippet": snip,
-                        "locator": "",
-                    })
-        except sqlite3.OperationalError:
-            pass
-        finally:
-            conn.close()
-
-    for hit in hits:
-        if hit["kind"] == "item":
-            item = indexed_items[(hit["scope_id"], hit["item_id"])]
-            hit["status"] = item.get("status", "active")
-    # Keep historical matches searchable, but prioritize current evidence.
-    hits.sort(key=lambda hit: hit["status"] != "active" or bool(hit.get("review_reason")))
+    with closing(_fts_connect(home)) as conn:
+        documents = retrieval.ranked_items(conn, list(hits), scope, indexed_items, quotes)
+    for q, matches in hits.items():
+        for hit in documents[q]:
+            hit["scope_title"] = titles[hit["scope_id"]]
+            matches.append(hit)
+        matches.sort(key=lambda hit: (hit["status"] != "active" or bool(hit.get("review_reason")),
+                                      bool(hit.get("partial_number"))))
     return hits
 
 
