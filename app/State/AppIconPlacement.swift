@@ -3,8 +3,7 @@ enum AppIconPlacement: String, CaseIterable, Sendable {
 
     case menuBar
     case dock
-    case both
 
-    var showsMenuBarIcon: Bool { self != .dock }
-    var showsDockIcon: Bool { self != .menuBar }
+    var showsMenuBarIcon: Bool { self == .menuBar }
+    var showsDockIcon: Bool { self == .dock }
 }

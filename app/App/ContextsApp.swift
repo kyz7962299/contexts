@@ -24,7 +24,7 @@ final class ContextsAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        menuBarController?.reopen()
+        openPrimaryPopover()
         return false
     }
 

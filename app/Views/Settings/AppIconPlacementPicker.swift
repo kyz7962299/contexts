@@ -32,7 +32,6 @@ struct AppIconPlacementPicker: View {
         switch option {
         case .menuBar: locale.text("菜单栏")
         case .dock: locale.text("程序坞")
-        case .both: locale.text("两处")
         }
     }
 
