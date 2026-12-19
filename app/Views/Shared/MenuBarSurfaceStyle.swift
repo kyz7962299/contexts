@@ -1583,6 +1583,12 @@ enum AgentOrganizeActionRunner {
     ) {
         guard !store.organizingTaskIds.contains(task.id), !task.workspacePath.isEmpty else { return }
         let chosen = store.preferredOrganizeAgent(forTaskId: task.id)
+        let session = state.toastSession
+        func copyPrompt(_ text: String) -> Bool {
+            guard !text.isEmpty else { return false }
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
+        }
         Task { @MainActor in
             let result = await store.organizeWorkspaceWithAgent(
                 task: task,
@@ -1592,33 +1598,35 @@ enum AgentOrganizeActionRunner {
             )
             switch result {
             case .succeeded(let clientName):
+                guard session == state.toastSession, state.selectedTaskId == task.id else { return }
                 if let outcome = store.lastOrganizeOutcomeByTaskId[task.id] {
+                    if state.activePopover == .workspaceHealth { return }
                     state.showToast("\(clientName) · \(outcome.summaryText(locale: locale))", duration: 5.0)
                 } else {
                     state.showToast(String(format: locale.text("已完成 %@ 整理"), clientName), duration: 4.2)
                 }
             case .unavailable(let prompt):
-                if !prompt.isEmpty {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(prompt, forType: .string)
+                guard copyPrompt(prompt) else {
+                    state.showToast(locale.text("复制提示词失败，请重试"), isError: true)
+                    return
                 }
-                state.showToast(locale.text("未检测到可调用的本机 Agent CLI，已复制整理提示词"))
+                state.showToast(locale.text("未检测到可调用的本机 Agent CLI，已复制整理提示词"), duration: 4.8, isError: true)
             case .failed(let clientName, let kind, _, let prompt):
-                if !prompt.isEmpty {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(prompt, forType: .string)
+                guard copyPrompt(prompt) else {
+                    state.showToast(locale.text("复制提示词失败，请重试"), isError: true)
+                    return
                 }
                 switch kind {
                 case .notAuthenticated:
-                    state.showToast(String(format: locale.text("%@ 未登录或凭证已失效，已复制整理提示词"), clientName), duration: 4.8)
+                    state.showToast(String(format: locale.text("%@ 未登录或凭证已失效，已复制整理提示词"), clientName), duration: 4.8, isError: true)
                 case .timedOut:
-                    state.showToast(String(format: locale.text("%@ 整理超时，已复制整理提示词"), clientName), duration: 4.5)
+                    state.showToast(String(format: locale.text("%@ 整理超时，已复制整理提示词"), clientName), duration: 4.5, isError: true)
                 case .permissionDenied:
-                    state.showToast(String(format: locale.text("%@ 操作被拒绝，已复制整理提示词"), clientName), duration: 4.8)
+                    state.showToast(String(format: locale.text("%@ 操作被拒绝，已复制整理提示词"), clientName), duration: 4.8, isError: true)
                 case .unconfirmed:
-                    state.showToast(String(format: locale.text("未确认 %@ 整理结果，已复制提示词"), clientName), duration: 4.8)
+                    state.showToast(String(format: locale.text("未确认 %@ 整理结果，已复制提示词"), clientName), duration: 4.8, isError: true)
                 case .other:
-                    state.showToast(String(format: locale.text("%@ 整理未完成，已复制整理提示词"), clientName), duration: 4.5)
+                    state.showToast(String(format: locale.text("%@ 整理未完成，已复制整理提示词"), clientName), duration: 4.5, isError: true)
                 }
             }
         }

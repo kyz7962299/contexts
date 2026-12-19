@@ -199,7 +199,6 @@ final class ContextsStore {
     private(set) var backgroundWaveToken: Int = 0
     private(set) var lastActiveScopeId: String?
     private(set) var optimisticStarredByKey: [String: Bool] = [:]
-    private(set) var optimisticallyDeletedMemoryIds: Set<String> = []
     private(set) var organizingTaskIds: Set<String> = []
     private(set) var organizingAgentByTaskId: [String: String] = [:]
     private(set) var lastOrganizeOutcomeByTaskId: [String: WorkspaceOrganizeOutcome] = [:]
@@ -594,8 +593,8 @@ final class ContextsStore {
     }
 
     @discardableResult
-    func refreshWorkspace(taskId: String? = nil, showWave: Bool = true) async -> Int {
-        guard !isRefreshingWorkspace else { return 0 }
+    func refreshWorkspace(taskId: String? = nil, showWave: Bool = true) async -> Int? {
+        guard !isRefreshingWorkspace else { return nil }
         isRefreshingWorkspace = true
         defer { isRefreshingWorkspace = false }
 
@@ -621,7 +620,7 @@ final class ContextsStore {
                 return res.addedCount
             } catch {
                 errorMessage = error.localizedDescription
-                return 0
+                return nil
             }
         }
     }
@@ -657,7 +656,6 @@ final class ContextsStore {
                 goalUpdateNotices.removeAll()
                 onGoalNoticesChange?([])
                 optimisticStarredByKey.removeAll()
-                optimisticallyDeletedMemoryIds.removeAll()
                 snapshot = res.snapshot
                 syncStateAndActivities(from: res.snapshot, triggerPulseForNew: false)
                 return res
@@ -1056,7 +1054,7 @@ final class ContextsStore {
         }
     }
 
-    func deleteTask(taskId: String) async {
+    func deleteTask(taskId: String) async -> Bool {
         await withLocalMutation {
             do {
                 let client = try makeClient()
@@ -1069,13 +1067,15 @@ final class ContextsStore {
                     waveKind: .vertical,
                     preset: .red
                 )
+                return true
             } catch {
                 errorMessage = error.localizedDescription
+                return false
             }
         }
     }
 
-    func addPaths(scope: String, urls: [URL]) async -> [ContextItem] {
+    func addPaths(scope: String, urls: [URL]) async -> [ContextItem]? {
         let paths = urls.map { $0.path(percentEncoded: false) }
         guard !paths.isEmpty else { return [] }
         return await withLocalMutation {
@@ -1095,7 +1095,7 @@ final class ContextsStore {
                 return res.items
             } catch {
                 errorMessage = error.localizedDescription
-                return []
+                return nil
             }
         }
     }
@@ -1504,50 +1504,17 @@ final class ContextsStore {
         }
     }
 
-    func deleteMemory(scope: String, memoryId: String) async {
+    func dismissMemory(scope: String, memoryId: String) async -> Bool {
         await withLocalMutation {
             do {
                 let client = try makeClient()
                 let res = try await client.run(["memory-delete", "--scope", scope, "--memory-id", memoryId], as: SnapshotEnvelope.self)
                 snapshot = res.snapshot
                 recordStateTimestamp(from: res.snapshot)
+                return true
             } catch {
                 errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    func markMemoryOptimisticallyDeleted(_ memoryId: String) {
-        optimisticallyDeletedMemoryIds.insert(memoryId)
-    }
-
-    func dismissMemoryInBackground(scope: String, memoryId: String, minDeferMs: Int = 760) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let startedAt = ContinuousClock.now
-            await self.withLocalMutation {
-                do {
-                    let client = try self.makeClient()
-                    let res = try await client.run(
-                        ["memory-delete", "--scope", scope, "--memory-id", memoryId],
-                        as: SnapshotEnvelope.self
-                    )
-                    // Hold snapshot commit until the secondary popover finishes its local wave
-                    // unless the user/timer already marked it optimistically deleted and closed.
-                    if !self.optimisticallyDeletedMemoryIds.contains(memoryId) {
-                        let elapsed = ContinuousClock.now - startedAt
-                        let minDefer = Duration.milliseconds(max(0, minDeferMs))
-                        if elapsed < minDefer {
-                            try? await Task.sleep(for: minDefer - elapsed)
-                        }
-                    }
-                    self.snapshot = res.snapshot
-                    self.recordStateTimestamp(from: res.snapshot)
-                    self.optimisticallyDeletedMemoryIds.remove(memoryId)
-                } catch {
-                    self.optimisticallyDeletedMemoryIds.remove(memoryId)
-                    self.errorMessage = error.localizedDescription
-                }
+                return false
             }
         }
     }

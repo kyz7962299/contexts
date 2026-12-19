@@ -180,7 +180,7 @@ final class AppUpdateManager {
     }
 
     @ObservationIgnored var onBannerStateChange: ((AppUpdateBannerState?) -> Void)?
-    @ObservationIgnored var onTransientToast: ((String) -> Void)?
+    @ObservationIgnored var onTransientToast: ((String, Bool) -> Void)?
     @ObservationIgnored private var schedulerTask: Task<Void, Never>?
     @ObservationIgnored private var activeCheckTask: Task<AppUpdateState, Never>?
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
@@ -401,7 +401,7 @@ final class AppUpdateManager {
                 simulatedTask?.cancel()
                 simulatedTask = nil
                 state = .idle
-                onTransientToast?(activeLocale.text("更新提示演示完成"))
+                onTransientToast?(activeLocale.text("更新提示演示完成"), false)
             } else {
                 installDownloadedUpdate(release: release, localURL: localURL)
             }
@@ -462,14 +462,14 @@ final class AppUpdateManager {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.state = .available(release)
-                self.onTransientToast?(self.activeLocale.text("下载更新失败，请重试"))
+                self.onTransientToast?(self.activeLocale.text("下载更新失败，请重试"), true)
             }
         }
     }
 
     private func reportInstallFailure(_ message: String) {
         state = .failed(message: message)
-        onTransientToast?(activeLocale.text(message))
+        onTransientToast?(activeLocale.text(message), true)
     }
 
     private func installDownloadedUpdate(release: AppReleaseInfo, localURL: URL) {

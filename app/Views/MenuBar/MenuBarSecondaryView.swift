@@ -455,6 +455,7 @@ struct MaterialDetailPopoverView: View {
                             }
                             .buttonStyle(NoFlashButtonStyle())
                             .allowsHitTesting(saveFeedback == .idle)
+                            .accessibilityLabel(Text(locale.text(saveFeedback == .confirmed ? "已保存，原件未改动" : "保存")))
                             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("detailPopover")) } action: { rect in
                                 let next = normalizedPoint(from: rect)
                                 DispatchQueue.main.async {
@@ -793,6 +794,7 @@ struct MaterialDetailPopoverView: View {
         MenuBarState.resignTextFocus()
         saveFeedbackTask?.cancel()
         saveFeedback = .saving
+        let session = state.toastSession
         let orderedIds = activeTasks.map(\.id).filter { selectedTaskIds.contains($0) }
         Task {
             let ok = await store.updateMaterial(
@@ -808,7 +810,6 @@ struct MaterialDetailPopoverView: View {
                     saveFeedback = .confirmed
                 }
                 triggerLocalWave(origin: saveOrigin, intensity: .subtle, preset: .green)
-                state.showToast(locale.text("已保存，原件未改动"))
                 saveFeedbackTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(2000))
                     guard !Task.isCancelled else { return }
@@ -818,6 +819,9 @@ struct MaterialDetailPopoverView: View {
                 }
             } else {
                 saveFeedback = .idle
+                if state.toastSession == session {
+                    state.showToast(String(format: locale.text("%@失败"), locale.text("保存变更")), isError: true)
+                }
             }
         }
     }
@@ -844,7 +848,7 @@ struct DecisionListPopoverView: View {
     }
 
     var body: some View {
-        let current = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let current = task.currentDecisions()
         let currentLabel = current.contains { $0.reviewReason != nil } ? "判断 %lld 条" : "现行 %lld 条"
         let previous = task.memories.filter { !$0.isActive }
         let showHistory = current.isEmpty || (history && !previous.isEmpty)
@@ -970,7 +974,6 @@ struct DecisionMemoryPopoverView: View {
     @State private var dismissButtonOrigin = CGPoint(x: 0.84, y: 0.88)
     @State private var localShockwave: ShockwaveEvent?
     @State private var shockwaveResetTask: Task<Void, Never>?
-    @State private var closeAfterWaveTask: Task<Void, Never>?
 
     private var activeDetailMaterial: UnifiedMaterial? {
         guard let key = selectedMaterialKey else { return lastMaterial }
@@ -1109,11 +1112,6 @@ struct DecisionMemoryPopoverView: View {
         .onDisappear {
             shockwaveResetTask?.cancel()
             shockwaveResetTask = nil
-            closeAfterWaveTask?.cancel()
-            closeAfterWaveTask = nil
-            if dismissing {
-                store.markMemoryOptimisticallyDeleted(memory.id)
-            }
         }
         .onChange(of: activeHeight) { _, next in
             DispatchQueue.main.async {
@@ -1186,9 +1184,13 @@ struct DecisionMemoryPopoverView: View {
                         dismissDecision()
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: dismissing ? "checkmark" : "hand.thumbsdown")
-                                .font(.callout.weight(dismissing ? .semibold : .medium))
-                            Text(locale.text(dismissing ? "已不采纳" : "不采纳"))
+                            if dismissing {
+                                SparkleLoadingView(size: 13)
+                            } else {
+                                Image(systemName: "hand.thumbsdown")
+                                    .font(.callout.weight(.medium))
+                            }
+                            Text(locale.text("不采纳"))
                                 .font(.callout.weight(.medium))
                         }
                         .foregroundStyle(.primary)
@@ -1196,7 +1198,7 @@ struct DecisionMemoryPopoverView: View {
                         .menuBarGlassCapsule()
                     }
                     .buttonStyle(NoFlashButtonStyle())
-                    .allowsHitTesting(!dismissing)
+                    .disabled(dismissing)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("decisionPopover")) } action: { rect in
                         let next = normalizedPoint(from: rect)
                         DispatchQueue.main.async {
@@ -1250,20 +1252,20 @@ struct DecisionMemoryPopoverView: View {
 
     private func dismissDecision() {
         guard !dismissing else { return }
-        withAnimation(.spring(duration: 0.22, bounce: 0.2)) {
-            dismissing = true
-        }
+        dismissing = true
+        let session = state.toastSession
+        let target = state.activePopover
         MenuBarState.resignTextFocus()
         triggerLocalWave(origin: dismissButtonOrigin, intensity: .subtle, preset: .white)
-        state.showToast(locale.text("已不采纳该判断"))
-        store.dismissMemoryInBackground(scope: task.id, memoryId: memory.id, minDeferMs: 760)
-
-        closeAfterWaveTask?.cancel()
-        closeAfterWaveTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(720))
-            guard !Task.isCancelled else { return }
-            store.markMemoryOptimisticallyDeleted(memory.id)
-            state.presentPopover(nil)
+        Task {
+            defer { dismissing = false }
+            let removed = await store.dismissMemory(scope: task.id, memoryId: memory.id)
+            guard session == state.toastSession else { return }
+            if !removed {
+                state.showToast(locale.text("未能移除判断，请重试"), isError: true)
+            } else if state.activePopover == target {
+                state.presentPopover(nil)
+            }
         }
     }
 }
@@ -2537,6 +2539,7 @@ struct QuickAddPopoverView: View {
                 }
                 .buttonStyle(NoFlashButtonStyle())
                 .disabled(busy || committed || pasteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel(Text(locale.text(committed ? "已保存粘贴资料" : "存入原话")))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("quickAddPopover")) } action: { rect in
                     let next = normalizedPoint(from: rect)
                     DispatchQueue.main.async {
@@ -2646,14 +2649,20 @@ struct QuickAddPopoverView: View {
         busy = true
         let scope = currentTask?.id ?? "global"
         let origin = normalizedPoint(fromPoint: location)
+        let session = state.toastSession
         Task {
             defer { busy = false }
             let added = await store.addPaths(scope: scope, urls: urls)
+            guard state.toastSession == session else { return }
+            guard let added, !added.isEmpty else {
+                state.showImportResult(added, locale: locale)
+                return
+            }
             withAnimation(.spring(duration: 0.22, bounce: 0.2)) {
                 droppedSuccess = true
             }
             triggerLocalWave(origin: origin, intensity: .full, preset: .blue)
-            state.showToast(String(format: locale.text("已添加 %lld 份资料"), added.count))
+            if urls.count > 1 { state.showImportResult(added, locale: locale) }
             try? await Task.sleep(for: .milliseconds(1400))
             withAnimation(.easeOut(duration: 0.25)) {
                 droppedSuccess = false
@@ -2666,16 +2675,19 @@ struct QuickAddPopoverView: View {
         MenuBarState.resignTextFocus()
         busy = true
         let scope = currentTask?.id ?? "global"
+        let session = state.toastSession
         Task {
             defer { busy = false }
-            if let _ = await store.pasteText(scope: scope, text: pasteText, title: "") {
+            if await store.pasteText(scope: scope, text: pasteText, title: "") != nil {
                 withAnimation(.spring(duration: 0.22, bounce: 0.2)) {
                     committed = true
                 }
                 triggerLocalWave(origin: commitOrigin, intensity: .subtle, preset: .blue)
-                state.showToast(locale.text("已保存粘贴资料"))
                 try? await Task.sleep(for: .milliseconds(1050))
+                guard state.toastSession == session, state.activePopover == .quickAdd else { return }
                 state.presentPopover(nil)
+            } else if state.toastSession == session {
+                state.showToast(String(format: locale.text("%@失败"), locale.text("存入原话")), isError: true)
             }
         }
     }
@@ -3080,6 +3092,7 @@ struct NewProjectPopoverView: View {
                 }
                 guard importingWorkspaceId == nil, !submitting else { return }
                 importingWorkspaceId = ws.id
+                let session = state.toastSession
                 Task {
                     defer { importingWorkspaceId = nil }
                     if let created = await store.importDiscoveredWorkspace(
@@ -3088,14 +3101,13 @@ struct NewProjectPopoverView: View {
                         shockwaveOrigin: suppressDefaultShockwave ? nil : CGPoint(x: 0.24, y: 0.08)
                     ) {
                         state.selectedTaskId = created.id
-                        state.showToast(String(format: locale.text("已连接「%@」"), created.title))
                         if let onCreated {
                             onCreated(created)
                         } else {
                             state.presentPopover(nil)
                         }
-                    } else {
-                        state.showToast(locale.text("连接项目失败，请重试"))
+                    } else if state.toastSession == session {
+                        state.showToast(locale.text("连接项目失败，请重试"), isError: true)
                     }
                 }
             },
@@ -3104,7 +3116,6 @@ struct NewProjectPopoverView: View {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     state.ignoreDiscoveredWorkspace(ws.workspacePath)
                 }
-                state.showToast(locale.text("已忽略该目录"))
             }
         )
     }
@@ -3207,7 +3218,6 @@ struct NewProjectPopoverView: View {
                     }
                     selectedWorkspacePaths.removeAll()
                     state.selectedTaskId = first.id
-                    state.showToast(locale.text("已新接入项目"))
                     try? await Task.sleep(for: .milliseconds(160))
                     if let onCreated {
                         onCreated(first)
@@ -3243,7 +3253,6 @@ struct NewProjectPopoverView: View {
                     committed = true
                 }
                 state.selectedTaskId = created.id
-                state.showToast(locale.text("已新接入项目"))
                 try? await Task.sleep(for: .milliseconds(160))
                 if let onCreated {
                     onCreated(created)
@@ -3652,15 +3661,17 @@ struct ProjectsListPopoverView: View {
             },
             onTogglePin: {
                 let session = state.toastSession
-                store.toggleTaskPin(taskId: task.id) { pinned, saved in
-                    guard state.toastSession == session else { return }
-                    state.showToast(locale.text(saved ? (pinned ? "已置顶项目" : "已取消置顶") : "更改置顶状态失败"))
+                store.toggleTaskPin(taskId: task.id) { _, saved in
+                    guard !saved, state.toastSession == session else { return }
+                    state.showToast(locale.text("更改置顶状态失败"), isError: true)
                 }
             },
             onDelete: {
+                let session = state.toastSession
                 Task {
-                    await store.deleteTask(taskId: task.id)
-                    state.showToast(locale.text("已移除项目"))
+                    let removed = await store.deleteTask(taskId: task.id)
+                    guard !removed, state.toastSession == session else { return }
+                    state.showToast(String(format: locale.text("%@失败"), locale.text("移除")), isError: true)
                 }
             },
             onHoverChanged: { _ in }
@@ -3846,6 +3857,7 @@ struct WorkspaceHealthPopoverView: View {
 
                 if needsAgentOrganization {
                     organizeControl
+                    latestOrganizeResult
                 }
 
                 Divider().opacity(0.32).padding(.horizontal, 4)
@@ -3885,15 +3897,10 @@ struct WorkspaceHealthPopoverView: View {
                 }
                 .padding(.horizontal, 4)
 
-                if let outcome = store.lastOrganizeOutcomeByTaskId[task.id] {
-                    Divider().opacity(0.32).padding(.horizontal, 4)
-                    organizeOutcomeBlock(outcome)
-                        .padding(.horizontal, 4)
-                }
-
                 GlassEffectContainer(spacing: 8) {
                     VStack(spacing: 8) {
                         if !needsAgentOrganization {
+                            latestOrganizeResult
                             organizeControl
                         }
 
@@ -4139,6 +4146,14 @@ struct WorkspaceHealthPopoverView: View {
         }
     }
 
+    @ViewBuilder
+    private var latestOrganizeResult: some View {
+        if let outcome = store.lastOrganizeOutcomeByTaskId[task.id] {
+            organizeOutcomeBlock(outcome)
+                .padding(.horizontal, 4)
+        }
+    }
+
     private func organizeOutcomeBlock(_ outcome: WorkspaceOrganizeOutcome) -> some View {
         let timeLabel = ContextDateFormatter.relativeDateTime(
             for: outcome.completedAt.ISO8601Format(),
@@ -4185,12 +4200,17 @@ struct WorkspaceHealthPopoverView: View {
     }
 
     private func triggerRefresh() {
+        let session = state.toastSession
         Task {
             let added = await store.refreshWorkspace(taskId: task.id, showWave: false)
-            let msg = added > 0
-                ? String(format: locale.text("已补充 %lld 份工作区资料"), added)
-                : locale.text("已刷新工作区")
-            state.showToast(msg)
+            guard state.toastSession == session else { return }
+            guard let added else {
+                state.showToast(locale.text("刷新工作区失败，请重试"), isError: true)
+                return
+            }
+            if added > 0 {
+                state.showToast(String(format: locale.text("已补充 %lld 份工作区资料"), added))
+            }
         }
     }
 }

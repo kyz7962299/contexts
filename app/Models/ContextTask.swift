@@ -54,8 +54,8 @@ struct ContextTask: Codable, Equatable, Identifiable, Sendable {
 
     var needsDecisionReview: Bool { activeMemoryCount > Self.decisionLimit }
 
-    func currentDecisions(excluding hidden: Set<String>) -> [MemoryItem] {
-        let active = memories.filter { $0.isActive && !hidden.contains($0.id) }
+    func currentDecisions() -> [MemoryItem] {
+        let active = memories.filter { $0.isActive }
         return active.filter(\.pinned) + active.filter { !$0.pinned }
     }
 

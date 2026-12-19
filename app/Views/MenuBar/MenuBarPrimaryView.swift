@@ -182,6 +182,100 @@ private final class SwipePagingCoordinator {
     }
 }
 
+// A hover updates only this strip, without rebuilding the three hosted project pages.
+private struct ProjectPageIndicator: View {
+    let tasks: [ContextTask]
+    let activeIndex: Int
+    let previewWidth: CGFloat
+    let select: (ContextTask) -> Void
+    @State private var hoveredDotTaskId: String?
+
+    @ViewBuilder
+    private func pageDotLabel(isCurrent: Bool, isHovered: Bool) -> some View {
+        let dotFill = Color.primary.opacity(isCurrent ? 0.92 : 0.30)
+
+        Group {
+            if isHovered {
+                let hoverTint: Color = (isCurrent ? Color.accentColor : Color.primary).opacity(0.18)
+                ZStack {
+                    Circle()
+                        .fill(.clear)
+                        .frame(width: 11, height: 11)
+                        .glassEffect(.regular.tint(hoverTint).interactive(), in: .circle)
+                    if isCurrent {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 4, height: 4)
+                    }
+                }
+            } else {
+                let d: CGFloat = isCurrent ? 5.5 : 4.5
+                Circle()
+                    .fill(dotFill)
+                    .frame(width: d, height: d)
+            }
+        }
+        .frame(width: 12, height: 14)
+        .contentShape(.rect)
+    }
+
+    var body: some View {
+        let pinnedCount = tasks.prefix(while: \.isPinned).count
+
+        return HStack(spacing: 0) {
+            ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
+                let isCurrent = idx == activeIndex
+                let isDotHovered = hoveredDotTaskId == task.id
+                if pinnedCount > 0 && pinnedCount < tasks.count && idx == pinnedCount {
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.32))
+                        .frame(width: 1.5, height: 7)
+                        .padding(.horizontal, 1.5)
+                }
+
+                Button {
+                    guard idx != activeIndex else { return }
+                    hoveredDotTaskId = nil
+                    select(task)
+                } label: {
+                    pageDotLabel(isCurrent: isCurrent, isHovered: isDotHovered)
+                }
+                .buttonStyle(NoFlashButtonStyle())
+                .accessibilityLabel(Text(verbatim: task.title))
+                .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                .onHover { inside in
+                    if inside {
+                        hoveredDotTaskId = task.id
+                    } else if hoveredDotTaskId == task.id {
+                        hoveredDotTaskId = nil
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 18)
+        .background(Color.primary.opacity(0.06), in: .capsule)
+        .overlay(alignment: .bottom) {
+            if let hoveredDotTaskId, let task = tasks.first(where: { $0.id == hoveredDotTaskId }) {
+                Text(verbatim: task.title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .glassEffect(.regular, in: .rect(cornerRadius: 14))
+                    .frame(width: previewWidth)
+                    .padding(.bottom, 24)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transaction { $0.animation = nil }
+            }
+        }
+        .onDisappear { hoveredDotTaskId = nil }
+    }
+}
+
 struct MenuBarPrimaryView: View {
     @Environment(\.locale) private var locale
     let store: ContextsStore
@@ -216,8 +310,6 @@ struct MenuBarPrimaryView: View {
     @State private var onboardingTransitionTask: Task<Void, Never>? = nil
     @State private var onboardingBusyId: String? = nil
     @State private var openUnlinkedSwipeKey: String? = nil
-    @State private var hoveredDotTaskId: String? = nil
-    @State private var dotHoverClearTask: Task<Void, Never>?
     @State private var copiedGuidePrompt = false
     @State private var guideBrandIconOrigin = CGPoint(x: 0.5, y: 0.22)
     @State private var detectedAgentClients: [IntegrationLinkStatus] = []
@@ -387,8 +479,16 @@ struct MenuBarPrimaryView: View {
                 if store.onboardingBatch == nil && state.postOnboardingGuide == nil {
                     Group {
                         if tasks.count > 1 {
-                            pageIndicatorDots(tasks: tasks, activeIndex: idx)
-                                .padding(.bottom, 7)
+                            ProjectPageIndicator(tasks: tasks, activeIndex: idx, previewWidth: pageWidth - 48) { task in
+                                isHorizontalSwiping = false
+                                allowPagerTransition = false
+                                pagerTransitionTask?.cancel()
+                                pagerTransitionTask = nil
+                                pageDragOffset = 0
+                                state.selectedTaskId = task.id
+                                onIdealHeightChange?(desiredPopoverHeight)
+                            }
+                            .padding(.bottom, 7)
                         } else {
                             Color.clear
                                 .frame(width: 84, height: 14)
@@ -448,9 +548,11 @@ struct MenuBarPrimaryView: View {
             guard !state.isAddingProjectInDrawer, !urls.isEmpty else { return false }
             let scope = currentTask?.id ?? "global"
             store.triggerDropShockwave(at: location, in: CGSize(width: pageWidth, height: desiredPopoverHeight))
+            let session = state.toastSession
             Task {
                 let added = await store.addPaths(scope: scope, urls: urls)
-                state.showToast(String(format: locale.text("已添加 %lld 份资料"), added.count))
+                guard session == state.toastSession else { return }
+                state.showImportResult(added, locale: locale)
             }
             return true
         } isTargeted: { targeted in
@@ -489,9 +591,6 @@ struct MenuBarPrimaryView: View {
         }
         .onDisappear {
             dismissGoalHoverPopoverImmediately()
-            dotHoverClearTask?.cancel()
-            dotHoverClearTask = nil
-            state.setHoverPreviewToast(nil)
             heightSettleTask?.cancel()
             heightSettleTask = nil
             heightSettleTargetDate = nil
@@ -588,94 +687,6 @@ struct MenuBarPrimaryView: View {
                 state.selectedTaskId = tasks[nextIdx].id
             }
         }
-    }
-
-    @ViewBuilder
-    private func pageDotLabel(isCurrent: Bool, isHovered: Bool) -> some View {
-        let dotFill = Color.primary.opacity(isCurrent ? 0.92 : 0.30)
-
-        Group {
-            if isHovered {
-                let hoverTint: Color = (isCurrent ? Color.accentColor : Color.primary).opacity(0.18)
-                ZStack {
-                    Circle()
-                        .fill(.clear)
-                        .frame(width: 11, height: 11)
-                        .glassEffect(.regular.tint(hoverTint).interactive(), in: .circle)
-                    if isCurrent {
-                        Circle()
-                            .fill(Color.accentColor)
-                            .frame(width: 4, height: 4)
-                    }
-                }
-            } else {
-                let d: CGFloat = isCurrent ? 5.5 : 4.5
-                Circle()
-                    .fill(dotFill)
-                    .frame(width: d, height: d)
-            }
-        }
-        .frame(width: isHovered ? 13 : 8, height: 14)
-        .contentShape(.rect)
-    }
-
-    private func pageIndicatorDots(tasks: [ContextTask], activeIndex: Int) -> some View {
-        let pinnedCount = tasks.prefix(while: \.isPinned).count
-
-        return HStack(spacing: 4) {
-            ForEach(Array(tasks.enumerated()), id: \.element.id) { idx, task in
-                let isCurrent = idx == activeIndex
-                let isDotHovered = hoveredDotTaskId == task.id
-                if pinnedCount > 0 && pinnedCount < tasks.count && idx == pinnedCount {
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.32))
-                        .frame(width: 1.5, height: 7)
-                        .padding(.horizontal, 1.5)
-                }
-
-                Button {
-                    guard idx != activeIndex else { return }
-                    dotHoverClearTask?.cancel()
-                    dotHoverClearTask = nil
-                    hoveredDotTaskId = nil
-                    state.setHoverPreviewToast(nil)
-                    isHorizontalSwiping = false
-                    allowPagerTransition = false
-                    pagerTransitionTask?.cancel()
-                    pagerTransitionTask = nil
-                    pageDragOffset = 0
-                    state.selectedTaskId = task.id
-                    onIdealHeightChange?(desiredPopoverHeight)
-                } label: {
-                    pageDotLabel(isCurrent: isCurrent, isHovered: isDotHovered)
-                }
-                .buttonStyle(NoFlashButtonStyle())
-                .onHover { inside in
-                    if inside {
-                        dotHoverClearTask?.cancel()
-                        dotHoverClearTask = nil
-                        withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
-                            hoveredDotTaskId = task.id
-                        }
-                        state.setHoverPreviewToast(task.title)
-                    } else {
-                        dotHoverClearTask?.cancel()
-                        let targetId = task.id
-                        dotHoverClearTask = Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(85))
-                            guard !Task.isCancelled, hoveredDotTaskId == targetId else { return }
-                            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                                hoveredDotTaskId = nil
-                            }
-                            state.setHoverPreviewToast(nil)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 7)
-        .frame(height: 18)
-        .background(Color.primary.opacity(0.06), in: .capsule)
     }
 
     private func projectDateSubtitle(for task: ContextTask) -> String? {
@@ -1189,7 +1200,7 @@ struct MenuBarPrimaryView: View {
         for task: ContextTask,
         isActivePage: Bool
     ) -> some View {
-        let current = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let current = task.currentDecisions()
         let activeMemories = current.filter { $0.reviewReason == nil }
         let pending = current.count - activeMemories.count
         let cards: [DecisionCardModel] = activeMemories.prefix(ContextTask.decisionCardLimit).map { mem in
@@ -1600,7 +1611,11 @@ struct MenuBarPrimaryView: View {
                         if guide.isTakeover {
                             Button {
                                 NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(takeoverPrompt, forType: .string)
+                                guard NSPasteboard.general.setString(takeoverPrompt, forType: .string) else {
+                                    copiedGuidePrompt = false
+                                    state.showToast(locale.text("复制提示词失败，请重试"), isError: true)
+                                    return
+                                }
                                 withAnimation(.spring(duration: 0.28, bounce: 0.12)) {
                                     copiedGuidePrompt = true
                                 }
@@ -1611,7 +1626,6 @@ struct MenuBarPrimaryView: View {
                                     preset: .blue,
                                     respectCooldown: false
                                 )
-                                state.showToast(locale.text("已复制提示词"))
                             } label: {
                                 HStack(spacing: 7) {
                                     Image(systemName: copiedGuidePrompt ? "checkmark" : "doc.on.doc")
@@ -1903,7 +1917,7 @@ struct MenuBarPrimaryView: View {
                                             )
                                         }
                                     } else {
-                                        state.showToast(locale.text("连接项目失败，请重试"))
+                                        state.showToast(locale.text("连接项目失败，请重试"), isError: true)
                                     }
                                 }
                             },
@@ -1912,7 +1926,6 @@ struct MenuBarPrimaryView: View {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     state.ignoreDiscoveredWorkspace(ws.workspacePath)
                                 }
-                                state.showToast(locale.text("已忽略该目录"))
                             }
                         )
                     }

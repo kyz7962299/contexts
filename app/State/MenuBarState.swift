@@ -87,8 +87,8 @@ final class MenuBarState {
     var materialFilter: MaterialCategoryFilter = .all
     var searchAllProjects = false
     @ObservationIgnored private(set) var toastSession: UUID?
-    var toastMessage: String?
-    var hoverPreviewToast: String?
+    private(set) var toastMessage: String?
+    private(set) var toastIsError = false
     var postOnboardingGuide: PostOnboardingGuideContext?
 
     var ignoredDiscoveredWorkspaces: Set<String> {
@@ -157,7 +157,6 @@ final class MenuBarState {
 
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored var onToastChange: ((String?) -> Void)?
-    @ObservationIgnored var onHoverPreviewToastChange: ((String?) -> Void)?
     @ObservationIgnored var presentationEdge: NSRectEdge = .minY
     @ObservationIgnored var onSecondaryAnchorChange: (() -> Void)?
     @ObservationIgnored weak var activeSecondaryAnchorView: NSView? {
@@ -275,19 +274,18 @@ final class MenuBarState {
     func endToastSession() {
         toastSession = nil
         clearToast()
-        setHoverPreviewToast(nil)
     }
 
-    func showToast(_ message: String, duration: TimeInterval = 3.2) {
+    func showToast(_ message: String, duration: TimeInterval = 3.2, isError: Bool = false) {
         guard toastSession != nil else { return }
         toastTask?.cancel()
+        toastIsError = isError
         toastMessage = message
         onToastChange?(message)
         toastTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(max(1.2, duration)))
             guard !Task.isCancelled, let self else { return }
-            self.toastMessage = nil
-            self.onToastChange?(nil)
+            self.clearToast()
         }
     }
 
@@ -299,12 +297,11 @@ final class MenuBarState {
         onToastChange?(nil)
     }
 
-    func setHoverPreviewToast(_ message: String?) {
-        guard message == nil || toastSession != nil else { return }
-        let clean = message?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let normalized = (clean?.isEmpty == false) ? clean : nil
-        guard hoverPreviewToast != normalized else { return }
-        hoverPreviewToast = normalized
-        onHoverPreviewToastChange?(normalized)
+    func showImportResult(_ added: [ContextItem]?, locale: Locale) {
+        guard let added else {
+            showToast(locale.text("添加资料失败，请重试"), isError: true)
+            return
+        }
+        showToast(added.isEmpty ? locale.text("没有新增资料") : String(format: locale.text("已添加 %lld 份资料"), added.count))
     }
 }

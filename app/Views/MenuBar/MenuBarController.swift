@@ -52,17 +52,16 @@ private final class MenuBarDropOverlayView: NSView {
 }
 
 private enum FloatingToastContent: Equatable {
-    case action(message: String)
-    case hoverPreview(message: String)
+    case action(message: String, isError: Bool)
     case notice(notice: GoalUpdateNotice, index: Int, total: Int)
     case availableUpdate(version: String)
-    case downloadingUpdate(version: String, progress: Double)
+    case downloadingUpdate(version: String, percent: Int)
 
     var isInteractive: Bool {
         switch self {
         case .notice, .availableUpdate:
             return true
-        case .action, .hoverPreview, .downloadingUpdate:
+        case .action, .downloadingUpdate:
             return false
         }
     }
@@ -72,11 +71,11 @@ private enum FloatingToastContent: Equatable {
 private final class UnifiedFloatingToastModel {
     var content: FloatingToastContent? = nil
     var isPresented: Bool = false
+    var fromDock = false
 }
 
 private struct UnifiedFloatingToastView: View {
     let model: UnifiedFloatingToastModel
-    let fromDock: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onSelectNotice: (GoalUpdateNotice) -> Void
     let onCycleNotice: () -> Void
@@ -99,13 +98,12 @@ private struct UnifiedFloatingToastView: View {
                     .padding(.vertical, 8)
                     .glassEffect(
                         content.isInteractive ? .regular.interactive() : .regular,
-                        in: .capsule
+                        in: .rect(cornerRadius: 16)
                     )
                     .padding(FloatingToastLayout.margin)
-                    .offset(y: model.isPresented || reduceMotion ? 0 : (fromDock ? 8 : -8))
-                    .scaleEffect(model.isPresented || reduceMotion ? 1 : 0.96, anchor: fromDock ? .bottom : .top)
+                    .offset(y: model.isPresented || reduceMotion ? 0 : (model.fromDock ? 8 : -8))
+                    .scaleEffect(model.isPresented || reduceMotion ? 1 : 0.96, anchor: model.fromDock ? .bottom : .top)
                     .opacity(model.isPresented ? 1.0 : 0.0)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: model.content)
                     .animation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.88), value: model.isPresented)
                     .onHover { inside in
                         isHovering = inside
@@ -129,28 +127,18 @@ private struct UnifiedFloatingToastView: View {
     @ViewBuilder
     private func pillContent(for content: FloatingToastContent) -> some View {
         switch content {
-        case .action(let message):
+        case .action(let message, let isError):
             HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(Color.contextsActionBlue)
+                    .foregroundStyle(isError ? Color.orange : Color.contextsActionBlue)
+                    .fixedSize()
                 Text(verbatim: message)
                     .font(.callout.weight(.medium))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .contentTransition(.opacity)
-
-        case .hoverPreview(let message):
-            Text(verbatim: message)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .layoutPriority(1)
-                .contentTransition(.opacity)
 
         case .notice(let notice, let index, let total):
             let accent: Color = notice.category.isHighlightWarning ? .orange : .accentColor
@@ -249,8 +237,7 @@ private struct UnifiedFloatingToastView: View {
             }
             .contentTransition(.opacity)
 
-        case .downloadingUpdate(let version, let progress):
-            let pct = Int((progress * 100).rounded())
+        case .downloadingUpdate(let version, let pct):
             let msg = pct > 0
                 ? String(format: locale.text("正在下载 %@ · %lld%%"), "v\(version)", pct)
                 : String(format: locale.text("正在下载 %@…"), "v\(version)")
@@ -327,12 +314,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         self.state.onToastChange = { [weak self] _ in
             self?.syncUnifiedFloatingPill()
         }
-        self.state.onHoverPreviewToastChange = { [weak self] _ in
-            self?.syncUnifiedFloatingPill()
-        }
         self.state.onSecondaryAnchorChange = { [weak self] in
             guard let self, self.toastPanel?.isVisible == true else { return }
-            self.repositionFloatingOverlays(animated: false)
+            self.repositionFloatingOverlays()
             self.syncFloatingAnchorObservers()
         }
         self.store.onGoalNoticesChange = { [weak self] _ in
@@ -341,8 +325,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         self.updateManager.onBannerStateChange = { [weak self] _ in
             self?.syncUnifiedFloatingPill()
         }
-        self.updateManager.onTransientToast = { [weak self] msg in
-            self?.state.showToast(msg)
+        self.updateManager.onTransientToast = { [weak self] msg, isError in
+            self?.state.showToast(msg, isError: isError)
         }
         configureStatusItem()
         NotificationCenter.default.addObserver(
@@ -453,7 +437,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                     ctx.allowsImplicitAnimation = true
                     self.popover.contentSize = nextSize
                     if hasVisibleToast {
-                        self.repositionFloatingOverlays(predictedHeight: self.currentPrimaryHeight, animated: true)
+                        self.repositionFloatingOverlays(predictedHeight: self.currentPrimaryHeight)
                     }
                 }
             } else {
@@ -923,7 +907,6 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         AnyView(
             UnifiedFloatingToastView(
                 model: toastModel,
-                fromDock: isDockPresentation,
                 onSelectNotice: { [weak self] notice in
                     guard let self else { return }
                     self.state.selectedTaskId = notice.taskId
@@ -989,7 +972,6 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private func resolvedToastAnchor(predictedPrimaryHeight: CGFloat? = nil) -> (rect: NSRect, window: NSWindow?) {
         let primary = resolvedPrimaryPopoverRect(predictedHeight: predictedPrimaryHeight)
         guard primary.window != nil else { return primary }
-        if case .hoverPreview = toastModel.content { return primary }
         if state.hasActiveChildPopover,
            let secView = state.activeSecondaryAnchorView,
            let secWin = secView.window,
@@ -1017,7 +999,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.repositionFloatingOverlays(animated: false)
+                    self?.repositionFloatingOverlays()
                 }
             }
             let moveObs = NotificationCenter.default.addObserver(
@@ -1026,7 +1008,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.repositionFloatingOverlays(animated: false)
+                    self?.repositionFloatingOverlays()
                 }
             }
             floatingAnchorObservers.append(contentsOf: [resizeObs, moveObs])
@@ -1063,58 +1045,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         bindFloatingAnchorWindows([popover.contentViewController?.view.window, state.activeSecondaryAnchorView?.window])
     }
 
-    private func minimumPillWidthFloor(for content: FloatingToastContent) -> CGFloat {
-        let loc = localeProvider()
-        let font = NSFont.systemFont(ofSize: 13.5, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        switch content {
-        case .action(let message):
-            let w = ceil((message as NSString).size(withAttributes: attrs).width)
-            return w + 58
-        case .hoverPreview(let message):
-            let w = ceil((message as NSString).size(withAttributes: attrs).width)
-            return w + 34
-        case .notice(let notice, _, let total):
-            let headline = loc.text(notice.category.headlineKey)
-            let combined = headline + (notice.taskTitle.isEmpty ? "" : " · \(notice.taskTitle)")
-            let w = ceil((combined as NSString).size(withAttributes: attrs).width)
-            return w + (total > 1 ? 104 : 68)
-        case .availableUpdate(let version):
-            let badgeAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .semibold)]
-            let label = String(format: loc.text("有新版本 %@"), "v\(version)")
-            let btnW = ceil((loc.text("更新") as NSString).size(withAttributes: badgeAttrs).width)
-            return ceil((label as NSString).size(withAttributes: attrs).width) + 88 + btnW
-        case .downloadingUpdate(let version, let progress):
-            let pct = Int((progress * 100).rounded())
-            let label = pct > 0
-                ? String(format: loc.text("正在下载 %@ · %lld%%"), "v\(version)", pct)
-                : String(format: loc.text("正在下载 %@…"), "v\(version)")
-            return ceil((label as NSString).size(withAttributes: attrs).width) + 56
-        }
-    }
-
-    private func measurePaddedPanelSize(
-        _ hosting: SafeHostingController<AnyView>,
-        content: FloatingToastContent,
-        maxPillWidth: CGFloat,
-        minPillWidth: CGFloat,
-        pillHeightRange: ClosedRange<CGFloat>
-    ) -> NSSize {
-        let m2 = FloatingToastLayout.margin * 2
-        let fitted = hosting.sizeThatFits(in: NSSize(width: maxPillWidth + m2, height: 64 + m2))
-        let floorWidth = minimumPillWidthFloor(for: content) + m2
-        let desiredWidth = max(minPillWidth + m2, max(ceil(fitted.width), floorWidth))
-        let width = min(desiredWidth, maxPillWidth + m2)
-        let height = min(max(pillHeightRange.lowerBound + m2, ceil(fitted.height)), pillHeightRange.upperBound + m2)
-        return NSSize(width: width, height: height)
-    }
-
     private func resolvedFloatingContent() -> FloatingToastContent? {
-        if let actionMsg = state.toastMessage, !actionMsg.isEmpty {
-            return .action(message: actionMsg)
-        }
-        if let previewMsg = state.hoverPreviewToast, !previewMsg.isEmpty {
-            return .hoverPreview(message: previewMsg)
+        if let message = state.toastMessage, !message.isEmpty {
+            return .action(message: message, isError: state.toastIsError)
         }
         let notices = store.goalUpdateNotices
         if !notices.isEmpty {
@@ -1127,7 +1060,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         case .available(let version, _):
             return .availableUpdate(version: version)
         case .downloading(let version, let progress):
-            return .downloadingUpdate(version: version, progress: progress)
+            return .downloadingUpdate(version: version, percent: Int((progress * 100).rounded()))
         case .readyToInstall, nil:
             return nil
         }
@@ -1149,36 +1082,21 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
         let (panel, hosting) = ensureToastPanel()
         let wasVisible = panel.isVisible && toastModel.isPresented
+        if wasVisible && toastModel.content == nextContent { return }
         panel.ignoresMouseEvents = !nextContent.isInteractive
+        toastModel.fromDock = isDockPresentation
         toastModel.content = nextContent
-        hosting.rootView = makeToastRootView()
 
-        let minWidth: CGFloat = nextContent.isInteractive ? 120 : 68
-        let panelSize = measurePaddedPanelSize(
-            hosting,
-            content: nextContent,
-            maxPillWidth: 388,
-            minPillWidth: minWidth,
-            pillHeightRange: 30...42
-        )
+        // Size the actual SwiftUI layout, including line wrapping, icons and controls.
+        // A separately animated window can clip a new message to the old one's width.
+        let padding = 2 * FloatingToastLayout.margin
+        let size = hosting.sizeThatFits(in: NSSize(width: 388 + padding, height: 96 + padding))
+        let panelSize = NSSize(width: ceil(size.width), height: ceil(size.height))
         let target = targetToastFrame(for: panelSize)
         guard target.width > 0 else { return hideFloatingPill(animated: false) }
-
-        if wasVisible {
-            hosting.view.frame = NSRect(origin: .zero, size: panelSize)
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !panel.frame.intersects(target) {
-                panel.setFrame(target, display: true)
-            } else {
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = 0.22
-                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                    panel.animator().setFrame(target, display: true)
-                }
-            }
-        } else {
-            toastModel.isPresented = false
-            panel.setFrame(target, display: true)
-            hosting.view.frame = NSRect(origin: .zero, size: panelSize)
+        panel.setFrame(target, display: true)
+        if !wasVisible {
+            panel.orderFront(nil)
             Task { @MainActor [weak self] in
                 await Task.yield()
                 guard let self, self.toastHideTask == nil, self.toastModel.content != nil,
@@ -1186,7 +1104,6 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 self.toastModel.isPresented = true
             }
         }
-        panel.orderFront(nil)
         syncFloatingAnchorObservers()
     }
 
@@ -1212,35 +1129,20 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         clearFloatingAnchorObservers()
     }
 
-    private func repositionFloatingOverlays(predictedHeight: CGFloat? = nil, animated: Bool) {
+    private func repositionFloatingOverlays(predictedHeight: CGFloat? = nil) {
         guard let toastPanel, toastPanel.isVisible else { return }
         let target = targetToastFrame(for: toastPanel.frame.size, predictedHeight: predictedHeight)
         guard target.width > 0 else { return hideFloatingPill(animated: false) }
-        if animated && toastPanel.frame.intersects(target) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                toastPanel.animator().setFrame(target, display: true)
-            }
-        } else {
-            toastPanel.setFrame(target, display: true)
-        }
+        if toastPanel.frame != target { toastPanel.setFrame(target, display: true) }
     }
 
     private func handleDroppedURLs(_ urls: [URL]) {
         let scope = state.selectedTaskId ?? store.snapshot?.tasks.first(where: { !$0.archived })?.id ?? "global"
+        let session = state.toastSession
         Task {
             let added = await store.addPaths(scope: scope, urls: urls)
-            if popover.isShown {
-                store.triggerShockwave(
-                    origin: CGPoint(x: 0.90, y: 0.08),
-                    intensity: .subtle,
-                    waveKind: .center,
-                    preset: .blue,
-                    respectCooldown: true
-                )
-            }
-            state.showToast(String(format: localeProvider().text("已添加 %lld 份资料"), added.count))
+            guard session == state.toastSession else { return }
+            state.showImportResult(added, locale: localeProvider())
         }
     }
 

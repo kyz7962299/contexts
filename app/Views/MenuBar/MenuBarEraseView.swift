@@ -337,6 +337,7 @@ struct MenuBarEraseView: View {
     private func executeErase() {
         MenuBarState.resignTextFocus()
         erasing = true
+        let session = state.toastSession
         onTriggerEraseWave(buttonOrigin)
         let startedAt = ContinuousClock.now
 
@@ -357,7 +358,8 @@ struct MenuBarEraseView: View {
                     result = res
                 }
                 onErased?()
-                state.showToast(locale.text("已移除记录"))
+            } else if state.toastSession == session {
+                state.showToast(String(format: locale.text("%@失败"), locale.text("移除")), isError: true)
             }
         }
     }
