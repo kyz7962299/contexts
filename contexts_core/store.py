@@ -286,6 +286,10 @@ def _fts_connect(home: Path) -> sqlite3.Connection:
         "CREATE VIRTUAL TABLE IF NOT EXISTS fts_docs USING fts5("
         "scope_id UNINDEXED, item_id UNINDEXED, title, body, tokenize='unicode61')"
     )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS session_stamps ("
+        "scope_id TEXT, item_id TEXT, stamp TEXT, PRIMARY KEY(scope_id, item_id))"
+    )
     return conn
 
 
@@ -304,8 +308,23 @@ def _index_text_batch(home: Path, scope_id: str, entries: list[tuple[dict, dict]
 INDEX_BODY_LIMIT = 500_000
 
 
+def _update_index_labels(item: dict, info: dict) -> None:
+    if info.get("session_title") and denoiser.needs_codex_title(item):
+        item["title"] = info["session_title"]
+        item["session_auto_title"] = info["session_title"]
+    item["preview"] = info.get("preview", "")
+
+
 def _insert_indexed_item(conn: sqlite3.Connection, scope_id: str, item: dict, info: dict) -> None:
-    body = str(info.get("verbatim_text") or "")[:INDEX_BODY_LIMIT]
+    body = str(info.get("verbatim_text") or "")
+    if item.get("kind") == "session":
+        # The stamp must describe what was read, not a later append at commit time.
+        conn.execute(
+            "INSERT OR REPLACE INTO session_stamps VALUES (?, ?, ?)",
+            (scope_id, item["id"], info.get("session_index_stamp", "")),
+        )
+    else:
+        body = body[:INDEX_BODY_LIMIT]
     title = str(item.get("title") or "")
     if info.get("exists", True) and (title or body):
         conn.execute(
@@ -320,7 +339,7 @@ def refresh_collected_items(home: Path, scope: str, items: list[dict], extracted
     if not pending:
         return
     for iid, item in pending.items():
-        item["preview"] = extracted[iid].get("preview", "")
+        _update_index_labels(item, extracted[iid])
     with closing(_fts_connect(home)) as conn, conn:
         stale = []
         for rowid, iid, title, body in conn.execute(
@@ -343,6 +362,7 @@ def rebuild_search_index(home: Path, state: dict) -> None:
     """Recreate derived search rows from the given state, including global materials."""
     with closing(_fts_connect(home)) as conn, conn:
         conn.execute("DELETE FROM fts_docs")
+        conn.execute("DELETE FROM session_stamps")
         scopes = [("global", state.get("global_stream", []))]
         scopes.extend((t["id"], t.get("items", [])) for t in state.get("tasks", []))
         for scope_id, items in scopes:
@@ -355,6 +375,7 @@ def delete_indexed_item(home: Path, scope_id: str, item_id: str) -> None:
     conn = _fts_connect(home)
     try:
         conn.execute("DELETE FROM fts_docs WHERE scope_id = ? AND item_id = ?", (scope_id, item_id))
+        conn.execute("DELETE FROM session_stamps WHERE scope_id = ? AND item_id = ?", (scope_id, item_id))
         conn.commit()
     finally:
         conn.close()
@@ -364,6 +385,7 @@ def delete_indexed_scope(home: Path, scope_id: str) -> None:
     conn = _fts_connect(home)
     try:
         conn.execute("DELETE FROM fts_docs WHERE scope_id = ?", (scope_id,))
+        conn.execute("DELETE FROM session_stamps WHERE scope_id = ?", (scope_id,))
         conn.commit()
     finally:
         conn.close()
@@ -687,7 +709,7 @@ def sync_workspace_index(
     added = add_path_items(home, task_id, [str(p) for p in docs], added_via="workspace_scan",
                            report_errors=report_errors)
 
-    updated_previews: dict[str, str] = {}
+    updated_previews: dict[str, dict] = {}
     root = ws_path.resolve()
     stale = _scanned_bundle_items(task, root)
     if refresh_existing:
@@ -695,8 +717,11 @@ def sync_workspace_index(
             if item.get("kind") == "paste" or item["id"] in stale:
                 continue
             info = denoiser.extract_for_index_and_collect(item)
+            _update_index_labels(item, info)
             index_item_text(home, task_id, item, info)
-            updated_previews[item["id"]] = info.get("preview", "")
+            updated_previews[item["id"]] = {
+                "preview": info.get("preview", ""), "session_title": info.get("session_title"),
+            }
 
     with state_lock(home):
         latest = load_state(home)
@@ -713,7 +738,7 @@ def sync_workspace_index(
                 )
         for item in latest_task.get("items", []):
             if item["id"] in updated_previews:
-                item["preview"] = updated_previews[item["id"]]
+                _update_index_labels(item, updated_previews[item["id"]])
         latest_task["workspace_synced_at"] = now_iso()
         save_state(home, latest)
         task_snapshot = dict(latest_task)
@@ -882,7 +907,11 @@ def add_path_items(
                 if added_via:
                     item["added_via"] = added_via
                 extracted = denoiser.extract_for_index_and_collect(item)
-                item["preview"] = extracted.get("preview", "")
+                _update_index_labels(item, extracted)
+                if kind == "session" and fmt == "codex" and overrides:
+                    # sessions-link may already carry the scanner-generated title.
+                    if item["title"] == denoiser.session_title(item["preview"], p.name):
+                        item["session_auto_title"] = item["title"]
                 if "turn_count" in extracted:
                     item["turn_count"] = extracted["turn_count"]
                 if "page_count" in extracted:
@@ -1012,6 +1041,7 @@ def update_item(home: Path, scope: str, item_id: str, payload: dict) -> dict:
             target["starred"] = payload["starred"]
         if "title" in payload and isinstance(payload["title"], str) and payload["title"].strip():
             target["title"] = payload["title"].strip()
+            target.pop("session_auto_title", None)
         save_state(home, state)
     if scope != "global":
         _refresh_existing_vaults(home, {scope})
@@ -1730,11 +1760,70 @@ def complete_onboarding(
     return {"created_tasks": completed, "new_task_ids": new_task_ids, "failures": failures, "warnings": warnings}
 
 
+def _session_items(state: dict, scope: str) -> dict[tuple[str, str], dict]:
+    streams = [("global", state.get("global_stream", []))]
+    streams.extend((t["id"], t.get("items", [])) for t in state.get("tasks", []))
+    return {
+        (sid, it["id"]): it for sid, items in streams if not scope or scope == sid
+        for it in items if it.get("kind") == "session" and it.get("path")
+    }
+
+
+def _refresh_session_index(home: Path, state: dict, scope: str) -> dict:
+    """Check only linked sessions in the search scope, including pre-stamp indexes."""
+    sessions = _session_items(state, scope)
+    if not sessions:
+        return state
+    with closing(_fts_connect(home)) as conn:
+        sql = "SELECT scope_id, item_id, stamp FROM session_stamps"
+        rows = conn.execute(sql + " WHERE scope_id = ?", (scope,)) if scope else conn.execute(sql)
+        known = {(sid, iid): stamp for sid, iid, stamp in rows}
+
+    # Read outside both write locks. Flush batches as we go so upgrading an
+    # unstamped index never requires holding all historical transcripts in RAM.
+    changes = {}
+    chars = 0
+    for key, item in sessions.items():
+        path = Path(item["path"]).expanduser()
+        if known.get(key) == denoiser.session_index_stamp(path):
+            continue
+        info = denoiser.extract_for_index_and_collect(item)
+        changes[key] = item["path"], info
+        chars += len(info["verbatim_text"])
+        if chars >= INDEX_BODY_LIMIT:
+            state = _commit_session_batch(home, scope, changes)
+            changes.clear()
+            chars = 0
+    return _commit_session_batch(home, scope, changes) if changes else state
+
+
+def _commit_session_batch(home: Path, scope: str, changes: dict[tuple[str, str], tuple[str, dict]]) -> dict:
+    with state_lock(home):
+        latest = load_state(home)
+        live = _session_items(latest, scope)
+        labels_changed = False
+        with closing(_fts_connect(home)) as conn, conn:
+            for key, (path, info) in changes.items():
+                item = live.get(key)
+                if not item or item["path"] != path:
+                    continue  # Removed or unlinked while reading.
+                if denoiser.session_index_stamp(Path(path).expanduser()) != info.get("session_index_stamp", ""):
+                    continue  # A newer version is already available.
+                old = item.get("title"), item.get("preview")
+                _update_index_labels(item, info)
+                labels_changed |= old != (item.get("title"), item.get("preview"))
+                conn.execute("DELETE FROM fts_docs WHERE scope_id = ? AND item_id = ?", key)
+                _insert_indexed_item(conn, key[0], item, info)
+        if labels_changed:
+            save_state(home, latest)
+        return latest
+
+
 def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
     q = query.strip()
     if not q:
         return []
-    state = load_state(home)
+    state = _refresh_session_index(home, load_state(home), scope)
     hits: list[dict] = []
     q_cf = q.casefold()
 
