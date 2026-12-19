@@ -133,7 +133,9 @@ def _load_active_item_texts(
     for it in items:
         ext = denoiser.extract_for_index_and_collect(it)
         if for_index is not None:
-            for_index[it["id"]] = {
+            # Keep the latest turns of long sessions searchable. The session
+            # extractor already shares one string for collect and index text.
+            for_index[it["id"]] = ext if it.get("kind") == "session" else {
                 "exists": ext.get("exists", True),
                 "preview": ext.get("preview", ""),
                 "verbatim_text": str(ext.get("verbatim_text") or "")[:store.INDEX_BODY_LIMIT],
