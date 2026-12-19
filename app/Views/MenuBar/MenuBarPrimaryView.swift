@@ -1527,12 +1527,12 @@ struct MenuBarPrimaryView: View {
     private func onboardingCompletionGuideView(_ guide: PostOnboardingGuideContext) -> some View {
         let takeoverPrompt: String = if guide.isBatch {
             String(
-                format: locale.text("请逐项整理以下 %lld 个项目的上下文。每项先运行 ctxs show --cwd \"<工作区路径>\"，命令受限时只读 .contexts/INDEX.md。核对会改变下一步、权限或停止条件的原文。对照已有讨论，按需更新项目地图和有依据的关键判断。每项目最多保留 10 条影响后续决策的现行判断，保护置顶，合并重复项，阶段性细节用 archive_memory_ids 归档。除非我明确指定了其他任务，否则逐项列出下一步后停止。"),
+                format: locale.text("请逐项整理以下 %lld 个项目。先用 ctxs show --cwd \"<工作区路径>\" 了解目标，命令受限时只读 .contexts/INDEX.md。按需核对会改变行动的原文，保护手改和置顶。增量更新地图，每项目保留至多 10 条有依据的现行判断。仅列出已有依据的下一步，未另行指定任务时到此停止。"),
                 guide.tasks.count
             ) + "\n" + guide.tasks.map { "- \($0.title): \($0.workspacePath)" }.joined(separator: "\n")
         } else {
             String(
-                format: locale.text("请用 ctxs handoff --cwd \"%@\" 接手项目。已有完整原话时跳过重复检索，有缺口时用 --need 一次补查相关动作。命令受限时读该目录的 .contexts/INDEX.md。只补查会改变下一步的原文，授权和停止条件须核实，冲突未解时暂停相关操作。按此前讨论继续，并同步新的判断、资料或方向调整。"),
+                format: locale.text("请用 ctxs handoff --cwd \"%@\" 接手项目。命令受限时读该目录的 .contexts/INDEX.md。围绕当前目标继续，留意我没提到但会改变做法的线索。依据有缺口时用 --need 定向追查。授权、更正和停止条件以适用的原话为准，冲突未解时暂停相关动作。"),
                 guide.workspacePath
             )
         }

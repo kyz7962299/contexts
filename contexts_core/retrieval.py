@@ -106,18 +106,19 @@ def _best_excerpt(item, body, q, quotes, blocks):
             continue
         locator = block[1] if block else ""
         role = block[2] if block and item["kind"] == "session" else ""
+        # An agent quoting itself does not outweigh a user's correction.
+        # For documents, a cited passage can disambiguate otherwise equal hits.
         cited = False
-        for quote in quotes:
+        for quote in (() if role else quotes):
             at = body.find(quote, start, end)
             if at < 0:
                 continue
-            matches = [term.search(body, at, end) for term in terms]
-            if all(m and m.end() <= at + len(quote) for m in matches):
-                pos = min(m.start() for m in matches)
-                cited = True
+            anchor, _, near = _window(body, terms, at, at + len(quote), width)
+            if near:
+                pos, together, cited = anchor, True, True
                 break
         complete = together and all(term.search(body, pos, min(end, pos + width)) for term in terms)
-        key = (complete, count, cited, role == "user", role != "assistant")
+        key = (complete, count, role == "user", role != "assistant", cited)
         if best is None or key > best[0] or (role == "user" and key == best[0]):
             best = key, start, end, pos, locator, role
     if best is None:

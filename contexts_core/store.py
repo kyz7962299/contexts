@@ -1879,7 +1879,8 @@ def search_contexts_batch(home: Path, queries: list[str], scope: str = "") -> di
             hit["scope_title"] = titles[hit["scope_id"]]
             matches.append(hit)
         matches.sort(key=lambda hit: (hit["status"] != "active" or bool(hit.get("review_reason")),
-                                      bool(hit.get("partial_number"))))
+                                      bool(hit.get("partial_number") or hit.get("partial_match")),
+                                      hit.get("source_role") != "user"))
     return hits
 
 

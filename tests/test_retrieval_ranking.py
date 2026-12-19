@@ -44,6 +44,14 @@ class RetrievalRankingTests(unittest.TestCase):
         self.assertFalse(hit.get("partial_match"))
         self.assertTrue(grouped["5份 重试"][-1]["partial_number"])
 
+    def test_a_cited_proposal_cannot_bury_a_user_correction(self):
+        item = self.session(("assistant", "可以发布公告。"), ("user", "不要发布公告，等我确认。"))
+        collector.add_memory_with_supersede(self.home, self.scope, "今天发布公告",
+                                            item_id=item["id"], locator="Turn 1", quote="可以发布公告。")
+        hit = store.search_contexts(self.home, "发布公告", self.scope)[0]
+        self.assertEqual((hit["source_role"], hit["locator"]), ("user", "Turn 2"))
+        self.assertIn("不要发布", hit["snippet"])
+
     def test_current_citation_changes_ranking_only_for_matching_excerpt(self):
         a = store.add_paste_item(self.home, self.scope, text="封面配色改成红色。")
         b = store.add_paste_item(self.home, self.scope, text="序言\n封面配色改成蓝色。")
