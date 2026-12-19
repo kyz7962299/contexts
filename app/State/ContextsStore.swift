@@ -185,6 +185,7 @@ final class ContextsStore {
     private(set) var onboardingBatch: OnboardingBatch?
     private(set) var failedImportPaths: Set<String> = []
     private(set) var isRefreshingWorkspace = false
+    private var refreshingTaskId: String?
     private(set) var isDiscoveringWorkspaces = false
     private(set) var hasLoadedDiscoveredWorkspaces = false
     private(set) var lastDiscoveryError: String? = nil
@@ -592,11 +593,22 @@ final class ContextsStore {
         }
     }
 
+    // A nil scope covers all projects. The final refresh is part of organizing,
+    // so the agent indicator already accounts for it.
+    func showsIndexProgress(for taskId: String) -> Bool {
+        isRefreshingWorkspace && (refreshingTaskId == nil || refreshingTaskId == taskId)
+            && !organizingTaskIds.contains(taskId)
+    }
+
     @discardableResult
     func refreshWorkspace(taskId: String? = nil, showWave: Bool = true) async -> Int? {
         guard !isRefreshingWorkspace else { return nil }
+        refreshingTaskId = taskId
         isRefreshingWorkspace = true
-        defer { isRefreshingWorkspace = false }
+        defer {
+            isRefreshingWorkspace = false
+            refreshingTaskId = nil
+        }
 
         return await withLocalMutation {
             do {

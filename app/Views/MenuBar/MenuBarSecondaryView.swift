@@ -2756,6 +2756,10 @@ struct NewProjectPopoverView: View {
         !workspacePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var isImportingFolder: Bool {
+        submitting && hasWorkspacePath && !(isMultiSelect && !selectedWorkspacePaths.isEmpty)
+    }
+
     private var hasPendingSelection: Bool {
         hasWorkspacePath || (isMultiSelect && !selectedWorkspacePaths.isEmpty)
     }
@@ -2775,7 +2779,7 @@ struct NewProjectPopoverView: View {
     }
 
     private var compactHeight: CGFloat {
-        (errorHint != nil || (submitting && hasWorkspacePath)) ? 166 : 142
+        errorHint != nil ? 166 : 142
     }
 
     private var frameHeight: CGFloat {
@@ -2850,7 +2854,7 @@ struct NewProjectPopoverView: View {
     }
 
     private func acceptProjectDrop(_ urls: [URL]) -> Bool {
-        guard let first = urls.first, first.isFileURL else { return false }
+        guard !submitting, importingWorkspaceId == nil, let first = urls.first, first.isFileURL else { return false }
         let isFolder = (try? first.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? first.hasDirectoryPath
         NSApp.activate()
         MenuBarState.resignTextFocus()
@@ -2873,6 +2877,7 @@ struct NewProjectPopoverView: View {
                     .padding(.horizontal, 4)
 
                 recentWorkspacesSection(extraWorkspaces)
+                    .disabled(submitting)
             }
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10)
@@ -2946,7 +2951,7 @@ struct NewProjectPopoverView: View {
 
             Spacer(minLength: 4)
 
-            if submitting {
+            if submitting && !isImportingFolder {
                 SparkleLoadingView(size: 15)
                     .frame(width: 32, height: 32, alignment: .center)
             } else if hasPendingSelection || committed {
@@ -2969,7 +2974,7 @@ struct NewProjectPopoverView: View {
                     .menuBarProminentGlassCapsule(tint: .contextsActionBlue)
                 }
                 .buttonStyle(NoFlashButtonStyle())
-                .allowsHitTesting(!committed)
+                .disabled(submitting || committed || importingWorkspaceId != nil)
             }
         }
         .frame(minHeight: 32)
@@ -2978,16 +2983,9 @@ struct NewProjectPopoverView: View {
     @ViewBuilder
     private var dropAndStatusBlock: some View {
         folderDropZone
+            .disabled(submitting || importingWorkspaceId != nil)
 
-        if submitting && hasWorkspacePath {
-            HStack(spacing: 6) {
-                SparkleLoadingView(size: 12)
-                Text(locale.text("正在扫描目录并建立索引…"))
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-            }
-            .padding(.horizontal, 4)
-        } else if let errorHint {
+        if let errorHint {
             Text(verbatim: errorHint)
                 .font(.footnote)
                 .foregroundStyle(.red)
@@ -3030,7 +3028,9 @@ struct NewProjectPopoverView: View {
             }
         } else if store.isDiscoveringWorkspaces && extraWorkspaces.isEmpty {
             HStack(spacing: 8) {
-                SparkleLoadingView(size: 13)
+                if !submitting && importingWorkspaceId == nil {
+                    SparkleLoadingView(size: 13)
+                }
                 Text(locale.text("正在扫描本机近期工作…"))
                     .font(.footnote)
                     .foregroundStyle(.primary)
@@ -3140,17 +3140,21 @@ struct NewProjectPopoverView: View {
             } else {
                 let tilde = (workspacePath as NSString).abbreviatingWithTildeInPath
                 HStack(spacing: 9) {
-                    Image(systemName: AppSymbols.folderOpen)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(iconColor)
+                    if isImportingFolder {
+                        SparkleLoadingView(size: 14)
+                    } else {
+                        Image(systemName: AppSymbols.folderOpen)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(iconColor)
+                    }
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: URL(filePath: workspacePath).lastPathComponent)
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(verbatim: tilde)
-                            .font(.footnote.monospaced())
+                        Text(verbatim: isImportingFolder ? locale.text("正在扫描目录并建立索引…") : tilde)
+                            .font(isImportingFolder ? .footnote : .footnote.monospaced())
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.head)
@@ -3931,7 +3935,7 @@ struct WorkspaceHealthPopoverView: View {
                                 triggerRefresh()
                             } label: {
                                 HStack(spacing: 6) {
-                                    if store.isRefreshingWorkspace {
+                                    if store.showsIndexProgress(for: task.id) {
                                         SparkleLoadingView(size: 13)
                                     } else {
                                         Image(systemName: "arrow.clockwise")

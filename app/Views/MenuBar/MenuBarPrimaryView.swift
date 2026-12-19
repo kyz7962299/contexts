@@ -791,11 +791,12 @@ struct MenuBarPrimaryView: View {
                                 .menuBarProminentGlassCapsule(tint: .contextsActionBlue)
                         }
                         .buttonStyle(NoFlashButtonStyle())
-                    } else if localSessionScanAuthorized && (store.isDiscoveringWorkspaces || !store.hasLoadedDiscoveredWorkspaces) {
+                    } else if store.snapshot != nil, state.activePopover == nil, onboardingBusyId == nil,
+                              localSessionScanAuthorized && (store.isDiscoveringWorkspaces || !store.hasLoadedDiscoveredWorkspaces) {
                         SparkleLoadingView(size: 15)
                             .frame(width: 32, height: 32, alignment: .center)
                             .transition(.opacity)
-                    } else if localSessionScanAuthorized && onboardingRecentExpanded {
+                    } else if localSessionScanAuthorized && onboardingRecentExpanded && !store.isDiscoveringWorkspaces {
                         Button {
                             Task {
                                 await store.refreshDiscoveredWorkspaces(providers: enabledScannerProviders, force: true)
@@ -817,8 +818,9 @@ struct MenuBarPrimaryView: View {
                         .buttonStyle(NoFlashButtonStyle())
                         .transition(.opacity)
                     }
-                } else {
-                    if let activeAgent = currentTask.flatMap({ store.organizingAgentByTaskId[$0.id] }) {
+                } else if state.activePopover == nil, let task = currentTask {
+                    // The open panel owns progress. Only the primary view needs this fallback.
+                    if let activeAgent = store.organizingAgentByTaskId[task.id] {
                         HStack(spacing: 5) {
                             SparkleLoadingView(size: 12)
                             Text(verbatim: activeAgent)
@@ -827,10 +829,11 @@ struct MenuBarPrimaryView: View {
                                 .lineLimit(1)
                         }
                         .padding(.trailing, 2)
-                        .transition(.opacity)
-                    } else if store.isRefreshingWorkspace {
+                        .transition(.identity)
+                    } else if store.showsIndexProgress(for: task.id) {
                         SparkleLoadingView(size: 13)
                             .padding(.trailing, 2)
+                            .transition(.identity)
                     }
                 }
 
@@ -1071,12 +1074,10 @@ struct MenuBarPrimaryView: View {
                     state.materialFilter = .all
                     state.togglePopover(materialsTarget)
                 } label: {
-                    bentoTileContent(
-                        id: "bento:materials:\(task.id)",
+                    BentoMetricTileView(
                         icon: AppSymbols.allMaterials,
                         metric: "\(matCount)",
-                        caption: locale.text("项目资料"),
-                        isLoading: store.isRefreshingWorkspace && matCount == 0
+                        caption: locale.text("项目资料")
                     )
                 }
                 .buttonStyle(NoFlashButtonStyle())
@@ -1100,8 +1101,7 @@ struct MenuBarPrimaryView: View {
                 Button {
                     state.togglePopover(sharedTarget)
                 } label: {
-                    bentoTileContent(
-                        id: "bento:shared:\(task.id)",
+                    BentoMetricTileView(
                         icon: "point.3.connected.trianglepath.dotted",
                         metric: "\(sharedCount)",
                         caption: locale.text("关联项目")
@@ -1127,14 +1127,12 @@ struct MenuBarPrimaryView: View {
                 Button {
                     state.togglePopover(healthTarget)
                 } label: {
-                    bentoTileContent(
-                        id: "bento:health:\(task.id)",
+                    BentoMetricTileView(
                         icon: health?.aqiSymbol ?? "aqi.high",
                         metric: healthLabel,
                         caption: locale.text("上下文整洁度"),
                         metricColor: .primary,
-                        metricFontSize: 18,
-                        isLoading: store.isRefreshingWorkspace
+                        metricFontSize: 18
                     )
                 }
                 .buttonStyle(NoFlashButtonStyle())
@@ -1172,25 +1170,6 @@ struct MenuBarPrimaryView: View {
             }
             .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private func bentoTileContent(
-        id _: String,
-        icon: String,
-        metric: String,
-        caption: String,
-        metricColor: Color = .primary,
-        metricFontSize: CGFloat = 24,
-        isLoading: Bool = false
-    ) -> some View {
-        BentoMetricTileView(
-            icon: icon,
-            metric: metric,
-            caption: caption,
-            metricColor: metricColor,
-            metricFontSize: metricFontSize,
-            isLoading: isLoading
-        )
     }
 
     // MARK: - 2D Key Decisions Grid (uniform 2-column rows; odd trailing card stays half-width)
@@ -1987,7 +1966,6 @@ private struct BentoMetricTileView: View {
     let caption: String
     var metricColor: Color = .primary
     var metricFontSize: CGFloat = 24
-    var isLoading: Bool = false
 
     @State private var isHovered = false
 
@@ -1999,18 +1977,13 @@ private struct BentoMetricTileView: View {
                     .foregroundStyle(.primary)
                     .frame(width: 20, height: 28, alignment: .leading)
                 Spacer(minLength: 4)
-                if isLoading {
-                    SparkleLoadingView(size: 15)
-                        .frame(height: 28)
-                } else {
-                    Text(verbatim: metric)
-                        .font(.system(size: metricFontSize, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(metricColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.70)
-                        .frame(height: 28, alignment: .trailing)
-                }
+                Text(verbatim: metric)
+                    .font(.system(size: metricFontSize, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(metricColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.70)
+                    .frame(height: 28, alignment: .trailing)
             }
 
             Spacer(minLength: 2)
