@@ -103,6 +103,16 @@ def verify_quote_and_locator(
             raise CollectValidationError("Cannot verify quote against an empty/unreadable item")
         return req_loc, ""
 
+    # A proposal and a later user confirmation can contain identical words.
+    # Preserve the specified occurrence if it really contains the quote.
+    if req_loc:
+        start = re.search(r"^\[" + re.escape(req_loc) + r"\] ", collect_text, re.M)
+        if start:
+            end = re.compile(r"^\[(?:Turn \d+|L\d+|§\d+|p\.\d+)\] ", re.M).search(collect_text, start.end())
+            at = collect_text.find(q, start.end(), end.start() if end else len(collect_text))
+            if at >= 0:
+                return req_loc, q
+
     idx = collect_text.find(q)
     if idx < 0:
         idx = collect_text.casefold().find(q.casefold())
@@ -124,13 +134,15 @@ def verify_quote_and_locator(
 
 
 def _load_active_item_texts(
-    state: dict, scope: str, *, for_index: dict[str, dict] | None = None,
+    state: dict, scope: str, *, for_index: dict[str, dict] | None = None, only_item: str | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     kind, task = store.find_scope(state, scope)
     items = state["global_stream"] if kind == "global" else task["items"]
     texts_by_id: dict[str, str] = {}
     titles_by_id: dict[str, str] = {}
     for it in items:
+        if only_item is not None and it["id"] != only_item:
+            continue
         ext = denoiser.extract_for_index_and_collect(it)
         if for_index is not None:
             # Keep the latest turns of long sessions searchable. The session
@@ -164,6 +176,15 @@ def _validate_replacements(ids, memories):
     current = {m["id"] for m in memories if m.get("status", "active") == "active"}
     if stale := set(ids) - current:
         raise CollectValidationError(f"Decision no longer active: {sorted(stale)}. Read current decisions again.")
+
+
+def _require_replacement_quote(old: dict, replacement: dict) -> None:
+    # Do not silently attach the old evidence to a different claim.
+    if (old.get("source_anchor") or {}).get("quote") and not (replacement.get("source_anchor") or {}).get("quote"):
+        raise CollectValidationError(
+            f"Replacing {old['id']} would lose its source. Provide item_id and quote supporting the new "
+            "decision, or keep the current decision if only the wording changed."
+        )
 
 
 def _recheck_quote(anchor: dict | None, texts: dict[str, str]) -> None:
@@ -293,6 +314,9 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
                                     removals=len(archive_ids) + len(superseded_map))
         if intended - set(superseded_map.values()):
             raise CollectValidationError("Cannot replace a pinned decision. Resolve the conflict with the user.")
+        additions_by_id = {m["id"]: m for m in new_memories}
+        for mid, replacement in superseded_map.items():
+            _require_replacement_quote(eligible[mid], additions_by_id[replacement])
         for mid in archive_ids:
             eligible[mid]["status"] = "archived"
         for mid, replacement in superseded_map.items():
@@ -381,7 +405,7 @@ def add_memory_with_supersede(
         raise CollectValidationError("Memory content cannot be empty")
     state = store.load_state(home)
     kind, task = store.find_scope(state, scope)
-    texts_by_id, titles_by_id = _load_active_item_texts(state, scope)
+    texts_by_id, titles_by_id = _load_active_item_texts(state, scope, only_item=item_id)
 
     anchor = None
     if item_id:
@@ -420,6 +444,8 @@ def add_memory_with_supersede(
         store.check_memory_capacity(scope, memories, additions=1, removals=len(replaced))
         if sup_ids and not replaced:
             raise CollectValidationError("Cannot replace a pinned decision. Resolve the conflict with the user.")
+        for m in replaced:
+            _require_replacement_quote(m, mem)
         for m in replaced:
             m["status"] = "superseded"
             m["superseded_by_id"] = mem_id

@@ -2296,7 +2296,7 @@ struct RecentCollaborationPopoverView: View {
         switch command {
         case "search": locale.text("查找资料")
         case "read": locale.text("查看原件")
-        case "show", "ls": locale.text("浏览项目")
+        case "show", "ls", "handoff": locale.text("浏览项目")
         case "collect", "map-set", "memory-add", "memory-update": locale.text("更新整理")
         case "add", "paste", "link-session": locale.text("接入资料")
         case "item-tag": locale.text("更新状态")

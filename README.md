@@ -20,7 +20,7 @@
 ## Why Contexts
 
 - **Local read-only index** — Builds a deterministic `.contexts/` symlink vault and SQLite FTS5 store on your Mac; never alters, uploads, or locks your original workspace files.
-- **Verbatim evidence and supersession** — Every recorded decision ties back to a verbatim source quote; superseded approaches stay archived instead of contradicting the active plan.
+- **Verbatim evidence and supersession** — Review the original words behind a decision. Replacing a quoted decision requires supporting evidence for the correction. Previous versions remain available, and the handoff flags decisions without linked quotes.
 - **Shared across every Agent** — One `ctxs` CLI and lightweight Agent skill (`skills/contexts`) works across Codex, Claude Code, Antigravity, Gemini CLI, Grok Build, TRAE, OpenCode, Pi, and compatible clients.
 
 [See the benchmarks](https://contexts.kylezontheair.com/benchmarks.html?lang=en) for a nine-project setup and a Codex-to-Gemini handoff. Compare tool calls, time, token counts and answer accuracy with and without a prepared project summary.
@@ -66,6 +66,8 @@ Download [`Contexts.dmg`](https://github.com/kyz7962299/contexts/releases/latest
 ```bash
 # 1. Inspect project context locally via CLI (read-only by default)
 ./bin/ctxs ls
+./bin/ctxs handoff --cwd .
+./bin/ctxs handoff --cwd . --need "submission scope" --need "reviewer"
 ./bin/ctxs show --cwd .
 ./bin/ctxs search "match rate"
 ./bin/ctxs read <item_id>

@@ -20,7 +20,7 @@
 ## 为什么做 Contexts
 
 - **本地只读索引** — 在本机维护确定的 `.contexts/` 软链索引库与 SQLite FTS5 检索库，不上传、不锁定、不改写你的工作区原件。
-- **原话依据与结论更替** — 每条关键判断都保留原文出处；旧方案会自然降级或标记覆盖，新对话直接承接最新口径。
+- **原话依据与结论更替** — 接手时可核对关键判断的原句和出处。更正有引文的判断时保留新的依据，旧判断可追溯。手动输入且没有关联来源的判断单独标明。
 - **跨 Agent 通用共享** — 通过统一的 `ctxs` CLI 与轻量 Skill（`skills/contexts`），在 Codex、Claude Code、Antigravity、Gemini CLI、Grok Build、TRAE、OpenCode、Pi 等客户端间无缝接力。
 
 [查看实测报告](https://contexts.kylezontheair.com/benchmarks.html?lang=zh)，了解接入 9 个项目的时间和用量，以及从 Codex 换到 Gemini 时，有无交接记录对工具调用、耗时、token 用量和答题正确率的影响。
@@ -66,6 +66,8 @@
 ```bash
 # 1. 在终端用 CLI 只读查看当前项目上下文
 ./bin/ctxs ls
+./bin/ctxs handoff --cwd .
+./bin/ctxs handoff --cwd . --need "提交 范围" --need "复核人"
 ./bin/ctxs show --cwd .
 ./bin/ctxs search "关键词"
 ./bin/ctxs read <item_id>

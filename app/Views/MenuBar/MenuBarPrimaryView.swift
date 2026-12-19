@@ -1532,7 +1532,7 @@ struct MenuBarPrimaryView: View {
             ) + "\n" + guide.tasks.map { "- \($0.title): \($0.workspacePath)" }.joined(separator: "\n")
         } else {
             String(
-                format: locale.text("请先运行 ctxs show --cwd \"%@\" 读取项目上下文。命令受限时读该目录的 .contexts/INDEX.md。只补查会改变下一步的原文，授权和停止条件须核实，冲突未解时暂停相关操作。按此前讨论继续，并同步新的判断、资料或方向调整。"),
+                format: locale.text("请用 ctxs handoff --cwd \"%@\" 接手项目。已有完整原话时跳过重复检索，有缺口时用 --need 一次补查相关动作。命令受限时读该目录的 .contexts/INDEX.md。只补查会改变下一步的原文，授权和停止条件须核实，冲突未解时暂停相关操作。按此前讨论继续，并同步新的判断、资料或方向调整。"),
                 guide.workspacePath
             )
         }

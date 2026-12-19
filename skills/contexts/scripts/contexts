@@ -31,6 +31,7 @@ from contexts_core import collector
 from contexts_core import demo
 from contexts_core import denoiser
 from contexts_core import evidence
+from contexts_core import handoff
 from contexts_core import map_parser
 from contexts_core import session_scanner
 from contexts_core import store
@@ -42,6 +43,8 @@ Raw human text is never rewritten; every quote anchor is verified verbatim.
 
 Read & Progressive Disclosure:
   ls [--all] [--cwd DIR]                   List Global Memory + active Tasks & collect_policy
+  handoff [SCOPE] [--cwd DIR] [--need TERM ...]
+                                           Current decisions with original quotes. Repeat --need for missing facts.
   show [SCOPE] [--cwd DIR] [--superseded]  Show MAP, active decisions and STREAM. --superseded adds history and archives.
   read <ITEM_ID> [--scope S] [--locator L] [--lines A:B] [--subpath P] [--raw]
                                            Read denoised verbatim turns / lines / DOCX / PDF / TXT
@@ -67,7 +70,7 @@ Agent Collect & Memory Mutations (Quotes Verified Verbatim):
 
 Projects allow up to 10 active decisions, including pins. Use archive_memory_ids for unpinned
 decisions that are redundant or no longer key. Add a consolidated decision in the same collect
-if needed. Reserve supersedes_ids for actual changes to a decision or its conditions.
+if needed. Use supersedes_ids when correcting an error or changing a decision. Replacing quoted evidence needs a new item_id and quote.
 Restore with memory-update --status active when space permits. Global memory is unlimited.
 
 Collect JSON schema (stdin to `contexts collect <SCOPE>`):
@@ -174,10 +177,13 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
     archived = [m for m in memories if m.get("status") == "archived"]
     out.append(f"\n## MEMORY ({len(active_mems)} active, {len(sup_mems)} superseded, {len(archived)} archived)")
     if scope != "global" and len(active_mems) >= store.PROJECT_DECISION_LIMIT:
-        out.append(f"  Limit: {store.PROJECT_DECISION_LIMIT} active. Use archive_memory_ids for consolidation, supersedes_ids only for changed decisions.")
+        out.append(f"  Limit: {store.PROJECT_DECISION_LIMIT} active. Use archive_memory_ids for consolidation, supersedes_ids for corrections or changes.")
     if active_mems:
         out.append("  Verify permissions and stop conditions against original sources. Pins and summaries cannot grant approval.")
     pending = []
+    prior = {}
+    for old in sup_mems:
+        prior.setdefault(old.get("superseded_by_id"), []).append(old["id"])
     for m in active_mems:
         if reason := evidence.review_reason(m, sources):
             pending.append((m, reason))
@@ -190,7 +196,10 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
             anc = f" (from {sa['item_id']}{loc})"
         title = f"[{m['title']}] " if m.get("title") else ""
         recorded = f" · recorded {m['created_at'][:10]}" if m.get("created_at") else ""
-        out.append(f"  - {m['id']}{pin}: {title}{m['content']}{anc}{recorded}")
+        replaces = " replaces " + ", ".join(prior[m["id"]]) if m["id"] in prior else ""
+        out.append(f"  - {m['id']}{pin}{replaces}: {title}{m['content']}{anc}{recorded}")
+        if sa and sa.get("quote") and sa["quote"] != m["content"]:
+            out.append("    Saved quote: " + sa["quote"].replace("\n", "\n    "))
     if pending:
         out.append("  [Needs review — do not use as current instructions. Included in active limit.]")
         for m, reason in pending:
@@ -209,6 +218,11 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
             out.append(f"  ~ {m['id']}: {title}{m['content']}")
 
     out.append(f"\n## STREAM ({len(items)} items)")
+    retired_quotes = {}
+    for old in sup_mems:
+        source = old.get("source_anchor") or {}
+        if source.get("quote"):
+            retired_quotes.setdefault(source["item_id"], []).append(source["quote"])
     for item in items:
         if item.get("status") in ("superseded", "incorrect") and not include_superseded:
             continue
@@ -222,8 +236,15 @@ def _fmt_show(home: Path, state: dict, scope: str, *, include_superseded: bool) 
             flags.append("txt_ready" if it.get("has_transcript") else "audio_only")
         flag_str = f" [{' '.join(flags)}]" if flags else ""
         note = it.get("locator_tag") or it.get("preview") or ""
-        note_str = f" — {note}" if note else ""
-        out.append(f"  - {it['id']} | {it['kind']}/{it['format']} | {it['title']}{flag_str}{note_str}")
+        title = it["title"]
+        if not include_superseded:
+            for quote in retired_quotes.get(it["id"], []):
+                if quote in title or quote.startswith(title.rstrip("…")):
+                    title = "(contains a superseded decision)"
+                if quote in note or quote.startswith(note):
+                    note = ""
+        note_str = f" — {note}" if note and note != title else ""
+        out.append(f"  - {it['id']} | {it['kind']}/{it['format']} | {title}{flag_str}{note_str}")
     return "\n".join(out)
 
 
@@ -334,12 +355,15 @@ def _fmt_search(state: dict, hits: list[dict], query: str, limit: int, prefix: l
         status = hit.get("status") or record.get("status", "unknown")
         if hit.get("review_reason"):
             status = f"needs review: {hit['review_reason']}"
-        label = "memory" if hit["memory_id"] else "source"
+        if hit.get("partial_match") or hit.get("partial_number"):
+            status += " · partial match"
+        label = "memory" if hit["memory_id"] else hit.get("source_role", "source")
         title = "" if hit["memory_id"] and not record.get("title") else excerpt(hit["title"], 60) + " · "
         lines.append(f"[{hit['scope_title']} · {label} · {status}] {key}  {title}{excerpt(hit['snippet'], 160)}")
         anchor = record.get("source_anchor") or {}
         if anchor.get("quote"):
             lines.append(f"  {anchor.get('item_title') or hit['item_id']}  “{excerpt(anchor['quote'], 96)}”")
+        follow_id, follow_locator = hit["item_id"], hit["locator"]
         if record.get("superseded_by_id"):
             newer = record["superseded_by_id"]
             seen = {key}
@@ -350,12 +374,17 @@ def _fmt_search(state: dict, hits: list[dict], query: str, limit: int, prefix: l
                     reason = evidence.review_reason(replacement, records[scope])
                     detail = f"needs review: {reason}" if reason else excerpt(replacement["content"], 96)
                     lines.append(f"  → {newer}  {detail}")
+                    current_anchor = replacement.get("source_anchor") or {}
+                    follow_id = current_anchor.get("item_id")
+                    follow_locator = current_anchor.get("locator")
+                    if not reason and current_anchor.get("quote"):
+                        lines.append(f"    {handoff.source_line(current_anchor)} {current_anchor['quote']}")
                     break
                 newer = replacement.get("superseded_by_id")
-        if hit["item_id"] in records[scope]:
-            args = ["read", hit["item_id"]]
-            if hit["locator"]:
-                args.extend(["--locator", hit["locator"]])
+        if follow_id in records[scope]:
+            args = ["read", follow_id]
+            if follow_locator:
+                args.extend(["--locator", follow_locator])
         else:
             args = ["show", scope, "--superseded"]
         lines.append("  " + shlex.join(prefix + args))
@@ -409,6 +438,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ls = sub.add_parser("ls")
     p_ls.add_argument("--all", action="store_true")
     p_ls.add_argument("--cwd", default="")
+
+    p_handoff = sub.add_parser("handoff")
+    p_handoff.add_argument("scope", nargs="?", default="")
+    p_handoff.add_argument("--cwd", default="")
+    p_handoff.add_argument("--need", action="append", default=[])
 
     p_show = sub.add_parser("show")
     p_show.add_argument("scope", nargs="?", default="")
@@ -527,6 +561,14 @@ def main(argv: list[str] | None = None) -> int:
             if as_json:
                 return _out(snap, as_json=True)
             return _out(_fmt_ls(snap, show_all=args.all, cwd=args.cwd), as_json=False)
+
+        if cmd == "handoff":
+            state = store.load_state(home)
+            scope = collector.resolve_scope(state, args.scope, cwd=args.cwd)
+            needs = list(dict.fromkeys(q.strip() for q in args.need if q.strip()))
+            packet = handoff.build(home, state, scope, needs)
+            _log_activity("handoff", scope=scope, summary="核对接手依据")
+            return _out(packet if as_json else handoff.render(packet), as_json=as_json)
 
         if cmd == "show":
             # JSON exposes desktop-only fields. Text needs just one map and live file flags.
