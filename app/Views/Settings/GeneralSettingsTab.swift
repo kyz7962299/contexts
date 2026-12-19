@@ -43,10 +43,7 @@ struct GeneralSettingsTab: View {
                     Text(verbatim: "English").tag(AppLanguage.en.rawValue)
                 }
                 Toggle(locale.text("光波音效"), isOn: $shockwaveSoundEnabled)
-            } footer: {
-                Text(locale.text("仅在主面板展开时播放。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .help(locale.text("仅在主面板展开时播放。"))
             }
 
             Section {
@@ -57,8 +54,8 @@ struct GeneralSettingsTab: View {
 
                 if collectMode == .auto {
                     Picker(locale.text("自动整理时机"), selection: $autoOrganizeMode) {
-                        Text(locale.text("对话中由个人 Agent 顺手整理")).tag(AutoOrganizeMode.onSession)
-                        Text(locale.text("按间隔定时整理（仅目录有变动时）")).tag(AutoOrganizeMode.scheduled)
+                        Text(locale.text("与 Agent 对话时")).tag(AutoOrganizeMode.onSession)
+                        Text(locale.text("按时间间隔")).tag(AutoOrganizeMode.scheduled)
                     }
 
                     if autoOrganizeMode == .scheduled {
@@ -72,17 +69,9 @@ struct GeneralSettingsTab: View {
             } header: {
                 Text(locale.text("Agent 协作策略"))
             } footer: {
-                Text(
-                    locale.text(
-                        collectMode == .auto && autoOrganizeMode == .scheduled
-                            ? "按设定间隔检查工作区，仅在检测到新增未索引文件或变动时调用已就绪的默认 Agent 自动整理。"
-                            : (collectMode == .auto
-                                ? "仅在你与个人 Agent 对话顺手处理时同步整理，不额外发起定时后台任务；各项目也可单独覆盖。"
-                                : "仅在你点击整理或明确要求 Agent 时更新项目地图与判断，可由各项目在协作中单独调整。")
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                if collectMode == .auto && autoOrganizeMode == .scheduled {
+                    Text(locale.text("有项目需要整理时，Contexts 会在后台调用 Agent。"))
+                }
             }
 
             Section {
@@ -126,10 +115,6 @@ struct GeneralSettingsTab: View {
                 .id("softwareUpdateStatus")
             } header: {
                 Text(locale.text("软件更新"))
-            } footer: {
-                Text(locale.text("通过 GitHub Releases 检查新版本，不上传任何本地文件或上下文数据。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section {
@@ -149,10 +134,6 @@ struct GeneralSettingsTab: View {
                 }
             } header: {
                 Text(locale.text("本地存储"))
-            } footer: {
-                Text(locale.text("仅保存索引与项目摘要，原文件始终留在磁盘原位。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

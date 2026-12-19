@@ -23,7 +23,7 @@ struct CLISkillSettingsTab: View {
         let options = OrganizeModelOptions(client: client)
         Form {
             Section {
-                Picker(locale.text("整理执行客户端"), selection: $organizeChoiceRaw) {
+                Picker(locale.text("客户端"), selection: $organizeChoiceRaw) {
                     let suffix = automatic.map { " · " + $0.clientName } ?? ""
                     Text(verbatim: locale.text("自动选择") + suffix).tag(OrganizeAgentChoice.auto.rawValue)
                     ForEach(OrganizeAgentChoice.selectableChoices(available: availableCLIs, selected: selected)) { choice in
@@ -32,6 +32,9 @@ struct CLISkillSettingsTab: View {
                             .tag(choice.rawValue)
                     }
                 }
+                .help(locale.text(options.effortLevels.isEmpty
+                    ? "整理时沿用客户端的模型与思考设置。"
+                    : "模型和思考力度按客户端分别保存，仅用于 Contexts 整理。"))
                 if !options.effortLevels.isEmpty {
                     OrganizeModelSettings(
                         options: options,
@@ -41,11 +44,6 @@ struct CLISkillSettingsTab: View {
                 }
             } header: {
                 Text(locale.text("一键整理默认 Agent"))
-            } footer: {
-                Text(locale.text(options.effortLevels.isEmpty
-                    ? "整理时沿用客户端的模型与思考设置。"
-                    : "模型和思考力度按客户端分别保存，仅用于 Contexts 整理。"))
-                    .font(.caption)
             }
 
             Section {
@@ -55,35 +53,27 @@ struct CLISkillSettingsTab: View {
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(clientStatuses) { status in
-                        HStack(spacing: 10) {
-                            ProviderBrandIcon(provider: status.clientName, size: 15)
-                                .foregroundStyle(status.enabled ? .primary : .secondary)
-
-                            Text(locale.text(status.clientName))
-                                .font(.callout.weight(.medium))
-                                .foregroundStyle(.primary)
-
-                            Spacer()
-
-                            Text(locale.text(status.enabled ? "已接入" : "已停用"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-
-                            Toggle("", isOn: Binding(
-                                get: { status.enabled },
-                                set: { enabled in
-                                    linkStatuses = AgentIntegrationInstaller.setTargetEnabled(
-                                        status.id,
-                                        enabled: enabled,
-                                        workspaceURL: workspaceURL
-                                    )
-                                    availableCLIs = AgentOrganizeDispatcher.detectAvailableCLIs()
-                                }
-                            ))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
+                        Toggle(isOn: Binding(
+                            get: { status.enabled },
+                            set: { enabled in
+                                linkStatuses = AgentIntegrationInstaller.setTargetEnabled(
+                                    status.id,
+                                    enabled: enabled,
+                                    workspaceURL: workspaceURL
+                                )
+                                availableCLIs = AgentOrganizeDispatcher.detectAvailableCLIs()
+                            }
+                        )) {
+                            HStack(spacing: 10) {
+                                ProviderBrandIcon(provider: status.clientName, size: 15)
+                                    .foregroundStyle(status.enabled ? .primary : .secondary)
+                                    .accessibilityHidden(true)
+                                Text(locale.text(status.clientName))
+                                    .font(.callout.weight(.medium))
+                            }
                         }
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
                     }
                 }
 
@@ -104,11 +94,7 @@ struct CLISkillSettingsTab: View {
                     }
                 }
             } header: {
-                Text(locale.text("已识别的 Agent 客户端"))
-            } footer: {
-                Text(locale.text("开启后，你的 Agent 在对话中会自动感知并同步当前项目上下文，无需手动配置。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(locale.text("客户端接入"))
             }
         }
         .formStyle(.grouped)
