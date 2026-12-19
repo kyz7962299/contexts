@@ -16,8 +16,8 @@ PROVIDER_LABELS = {
     "claude": "Claude Code",
 }
 
-_RAW_TITLE_RE = re.compile(r"^(?:rollout-|\d{4}-\d{2}-\d{2}T|transcript(?:\.jsonl)?$|#?\s*AGENTS\.md)", re.IGNORECASE)
-_CACHE_VERSION = 2
+_RAW_TITLE_RE = re.compile(r"^(?:rollout-|\d{4}-\d{2}-\d{2}T|transcript(?:\.jsonl)?$)", re.IGNORECASE)
+_CACHE_VERSION = 3
 
 
 def _cache_path(home: Path) -> Path:
@@ -83,11 +83,7 @@ def _derive_short_title(goal: str, fallback: str) -> str:
 
 
 def _resolve_actual_session_path(path: Path, provider: str) -> Path:
-    if provider == "antigravity" and path.name == "transcript.jsonl":
-        full_p = path.with_name("transcript_full.jsonl")
-        if full_p.is_file():
-            return full_p
-    return path
+    return denoiser.session_source(path) if provider == "antigravity" else path
 
 
 def _iso_from_stat(path: Path) -> str:
@@ -531,6 +527,9 @@ def compute_session_runs(
         if p and p.exists():
             parsed, dirty = get_parsed_session(home, p, provider, cache=cache)
             cache_dirty = cache_dirty or dirty
+            # Reuse the cached goal for the snapshot's copy of older labels.
+            if provider == "codex":
+                it.update(denoiser.codex_display_item(it, goal=parsed.get("goal", "")))
         else:
             parsed = {
                 "provider": provider,

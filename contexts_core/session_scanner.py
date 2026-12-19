@@ -267,22 +267,13 @@ def _iso_from_mtime(path: Path) -> str:
         return ""
 
 
-def _clean_title(text: str, fallback: str) -> str:
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
-        stripped = re.sub(r"\s+", " ", stripped)
-        return stripped[:88] + ("…" if len(stripped) > 88 else "")
-    return fallback
-
-
 def _scan_codex_file(path: Path) -> dict | None:
     session_id = path.stem
     cwd = ""
     fallback_paths: list[str] = []
     updated_at = ""
-    first_user = ""
+    first_user = fallback_user = ""
+    fallback_count = 0
     turn_count = 0
     try:
         size_bytes = path.stat().st_size
@@ -308,6 +299,14 @@ def _scan_codex_file(path: Path) -> dict | None:
                     session_id = str(payload.get("id") or payload.get("session_id") or session_id)
                     cwd = str(payload.get("cwd") or cwd)
                     updated_at = str(payload.get("timestamp") or updated_at)
+                elif otype == "event_msg" and payload.get("type") in ("user_message", "agent_message"):
+                    msg = str(payload.get("message") or "").strip()
+                    if payload["type"] == "user_message":
+                        msg = denoiser._clean_codex_text(msg)
+                        if not fallback_user:
+                            fallback_user = msg
+                    if msg:
+                        fallback_count += 1
                 elif otype == "response_item":
                     ptype = payload.get("type")
                     if ptype == "message":
@@ -326,7 +325,9 @@ def _scan_codex_file(path: Path) -> dict | None:
                         _extract_paths_from_value(payload.get("arguments"), fallback_paths)
     except OSError:
         return None
-    if turn_count == 0 and not first_user:
+    if not turn_count:
+        first_user, turn_count = fallback_user, fallback_count
+    if not turn_count:
         return None
     if cwd and not _is_valid_discovered_workspace(cwd, require_exists=False):
         cwd = _pick_inferred_cwd(fallback_paths)
@@ -338,7 +339,7 @@ def _scan_codex_file(path: Path) -> dict | None:
         "provider": "codex",
         "path": str(path),
         "cwd": cwd,
-        "title": _clean_title(first_user, path.stem),
+        "title": denoiser.session_title(first_user, path.stem),
         "turn_count": turn_count,
         "updated_at": updated_at or _iso_from_mtime(path),
         "size_bytes": size_bytes,
@@ -422,7 +423,7 @@ def _scan_antigravity_file(path: Path) -> dict | None:
         "provider": "antigravity",
         "path": str(path),
         "cwd": cwd,
-        "title": _clean_title(first_user, conv_id[:12]),
+        "title": denoiser.session_title(first_user, conv_id[:12]),
         "turn_count": turn_count,
         "updated_at": updated_at or _iso_from_mtime(path),
         "size_bytes": size_bytes,
@@ -484,7 +485,7 @@ def _scan_pi_file(path: Path) -> dict | None:
         "provider": "pi",
         "path": str(path),
         "cwd": cwd,
-        "title": _clean_title(first_user, path.stem),
+        "title": denoiser.session_title(first_user, path.stem),
         "turn_count": turn_count,
         "updated_at": updated_at or _iso_from_mtime(path),
         "size_bytes": size_bytes,
@@ -547,7 +548,7 @@ def _scan_claude_file(path: Path) -> dict | None:
         "provider": "claude",
         "path": str(path),
         "cwd": cwd,
-        "title": _clean_title(first_user, path.stem),
+        "title": denoiser.session_title(first_user, path.stem),
         "turn_count": turn_count,
         "updated_at": updated_at or _iso_from_mtime(path),
         "size_bytes": size_bytes,

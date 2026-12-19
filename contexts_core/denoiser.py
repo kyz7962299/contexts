@@ -28,8 +28,16 @@ SKIP_DIR_NAMES = {
     "build", "dist", ".build", ".pytest_cache", ".Trash", ".venv", "venv",
 }
 
+_CODEX_INSTRUCTION_PREFIX_RE = re.compile(
+    r"(?:#[ \t]*AGENTS\.md instructions(?: for [^\r\n<>]+)?\s*)?<INSTRUCTIONS>.*?</INSTRUCTIONS>",
+    re.IGNORECASE | re.DOTALL,
+)
+_CODEX_INJECTED_TITLE_RE = re.compile(
+    r"^(?:#[ \t]*AGENTS\.md instructions(?: for (?:/|[a-z]:[\\/]).*)?$|<environment_context>)",
+    re.IGNORECASE,
+)
 _CODEX_HARNESS_BLOCK_RE = re.compile(
-    r"(?:<(permissions instructions|environment_context|collaboration_mode|app-context|turn_aborted|instructions|user_instructions)>.*?</\1>|#\s*AGENTS\.md instructions\s*<INSTRUCTIONS>.*?</INSTRUCTIONS>)",
+    r"<(permissions instructions|environment_context|collaboration_mode|app-context|turn_aborted|user_instructions)>.*?</\1>",
     re.DOTALL | re.IGNORECASE,
 )
 _AGY_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
@@ -134,8 +142,12 @@ def classify_path(path: Path) -> tuple[str, str]:
 
 
 def _clean_codex_text(text: str) -> str:
-    cleaned = _CODEX_HARNESS_BLOCK_RE.sub("", text)
-    return cleaned.strip()
+    cleaned = _CODEX_HARNESS_BLOCK_RE.sub("", text).strip()
+    # Only consume complete leading wrappers. A user can quote exactly the
+    # same Markdown and XML inside a question about their AGENTS.md file.
+    while match := _CODEX_INSTRUCTION_PREFIX_RE.match(cleaned):
+        cleaned = cleaned[match.end():].lstrip()
+    return cleaned
 
 
 def _clean_agy_user_text(text: str) -> str:
@@ -167,9 +179,10 @@ def _extract_text_blocks(content: object) -> str:
     return "\n\n".join(parts).strip()
 
 
-def _parse_codex_session(path: Path) -> dict:
+def _parse_codex_session(path: Path, *, first_task_only: bool = False) -> dict:
     turns: list[dict] = []
     fallback_turns: list[dict] = []
+    turn_number = fallback_number = 0
     meta = {"session_id": path.stem, "cwd": "", "timestamp": ""}
     with path.open("r", encoding="utf-8", errors="ignore") as fh:
         for line in fh:
@@ -194,21 +207,32 @@ def _parse_codex_session(path: Path) -> dict:
                     continue
                 raw_text = _extract_text_blocks(payload.get("content"))
                 cleaned = _clean_codex_text(raw_text) if role == "user" else raw_text.strip()
+                # Keep references to previously indexed Turn N stable. Older
+                # versions counted a standalone path-qualified heading as a turn.
+                if cleaned or (role == "user" and "agents.md instructions for " in raw_text.lower()):
+                    turn_number += 1
                 if cleaned:
                     turns.append({
-                        "index": len(turns) + 1,
-                        "locator": f"Turn {len(turns) + 1}",
+                        "index": turn_number,
+                        "locator": f"Turn {turn_number}",
                         "role": role,
                         "timestamp": str(obj.get("timestamp") or ""),
                         "text": cleaned,
                     })
+                    if first_task_only and role == "user":
+                        break
             elif otype == "event_msg" and payload.get("type") in ("user_message", "agent_message"):
                 role = "user" if payload.get("type") == "user_message" else "assistant"
                 msg = str(payload.get("message") or "").strip()
+                if not msg:
+                    continue
+                fallback_number += 1
+                if role == "user":
+                    msg = _clean_codex_text(msg)
                 if msg:
                     fallback_turns.append({
-                        "index": len(fallback_turns) + 1,
-                        "locator": f"Turn {len(fallback_turns) + 1}",
+                        "index": fallback_number,
+                        "locator": f"Turn {fallback_number}",
                         "role": role,
                         "timestamp": str(obj.get("timestamp") or ""),
                         "text": msg,
@@ -217,12 +241,26 @@ def _parse_codex_session(path: Path) -> dict:
     return {"provider": "codex", "meta": meta, "turns": final_turns}
 
 
-def _parse_antigravity_session(path: Path) -> dict:
-    source = path
+def session_source(path: Path) -> Path:
     if path.name == "transcript.jsonl":
         full_candidate = path.with_name("transcript_full.jsonl")
         if full_candidate.is_file():
-            source = full_candidate
+            return full_candidate
+    return path
+
+
+def session_index_stamp(path: Path) -> str:
+    try:
+        if path.name == "transcript.jsonl" and not path.is_file():
+            return ""
+        st = session_source(path).stat()
+    except OSError:
+        return ""
+    return f"{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
+
+
+def _parse_antigravity_session(path: Path) -> dict:
+    source = session_source(path)
     turns: list[dict] = []
     conv_id = path.parent.parent.parent.name if len(path.parts) >= 4 else path.stem
     meta = {"session_id": conv_id, "cwd": "", "timestamp": ""}
@@ -651,6 +689,46 @@ def list_folder_entries(folder_path: Path, max_entries: int = 300) -> list[dict]
     return entries
 
 
+def session_title(text: str, fallback: str) -> str:
+    for line in text.splitlines():
+        stripped = re.sub(r"\s+", " ", line.strip())
+        if stripped:
+            return stripped[:88] + ("…" if len(stripped) > 88 else "")
+    return fallback
+
+
+def needs_codex_title(item: dict) -> bool:
+    if item.get("kind") != "session" or item.get("format") != "codex":
+        return False
+    title = str(item.get("title") or "").strip()
+    path = Path(item.get("path") or "")
+    return title in ("", path.name, path.stem, item.get("session_auto_title")) or bool(_CODEX_INJECTED_TITLE_RE.match(title))
+
+
+def _first_user_text(turns: list[dict]) -> str:
+    return next((t["text"] for t in turns if t["role"] == "user"), "")
+
+
+def codex_display_item(item: dict, *, goal: str | None = None) -> dict:
+    """Repair old derived labels without changing the item or its source."""
+    if item.get("kind") != "session" or item.get("format") != "codex" or not item.get("path"):
+        return item
+    preview = str(item.get("preview") or "")
+    if goal is None:
+        if not any(_CODEX_INJECTED_TITLE_RE.match(s) for s in (str(item.get("title") or ""), preview)):
+            return item
+        try:
+            parsed = _parse_codex_session(Path(item["path"]).expanduser(), first_task_only=True)
+        except OSError:
+            return item
+        goal = _first_user_text(parsed["turns"])
+    updated = dict(item)
+    if needs_codex_title(item):
+        updated["title"] = session_title(goal, Path(item["path"]).name)
+    updated["preview"] = goal.splitlines()[0][:120] if goal else ""
+    return updated
+
+
 def extract_for_index_and_collect(item: dict) -> dict:
     """Return denoised verbatim text + locator preview for search indexing & Collect."""
     kind = item.get("kind", "document")
@@ -683,12 +761,19 @@ def extract_for_index_and_collect(item: dict) -> dict:
 
     if kind == "session":
         try:
+            stamp = session_index_stamp(path)
             parsed = parse_session_file(path, fmt)
             turns = parsed.get("turns", [])
             blocks = [f"[{t['locator']}] ({t['role']}): {t['text']}" for t in turns]
             verbatim = "\n\n".join(blocks)
-            preview = turns[0]["text"].splitlines()[0][:120] if turns else ""
+            first = _first_user_text(turns) if fmt == "codex" else (turns[0]["text"] if turns else "")
+            preview = first.splitlines()[0][:120] if first else ""
+            metadata = {}
+            if needs_codex_title(item):
+                metadata["session_title"] = session_title(first, path.name)
             return {
+                **metadata,
+                "session_index_stamp": stamp,
                 "exists": True,
                 "verbatim_text": verbatim,
                 "collect_text": verbatim,
@@ -696,7 +781,7 @@ def extract_for_index_and_collect(item: dict) -> dict:
                 "turn_count": len(turns),
             }
         except Exception:
-            return {**empty_exists, "turn_count": 0}
+            return {**empty_exists, "turn_count": 0, "session_index_stamp": ""}
 
     if kind == "audio":
         try:
@@ -843,6 +928,7 @@ def build_reader_payload(item: dict, subpath: str = "") -> dict:
 
     if kind == "session":
         parsed = parse_session_file(path, fmt)
+        item = codex_display_item(item, goal=_first_user_text(parsed["turns"]))
         raw_preview = decode_text_bytes(path.read_bytes()[:400_000])
         return {
             "ok": True,
