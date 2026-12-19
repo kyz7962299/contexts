@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from contexts_core import evidence
+
 _CACHE_VERSION = 5
 PROJECT_MAP_LINE_LIMIT = 150
 _CODE_EXTENSIONS = {".swift", ".py", ".ts", ".tsx", ".js", ".jsx"}
@@ -359,6 +361,12 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         except OSError:
             pass
 
+    withdrawn = evidence.withdrawn_paths(items)
+    if project_map_path and project_map_path.resolve() in withdrawn:
+        project_map_path = None
+    if code_map_path and code_map_path.resolve() in withdrawn:
+        code_map_path = None
+
     cache = _load_cache(home)
     cache_dirty = False
 
@@ -397,7 +405,7 @@ def build_workspace_map(home: Path, task: dict) -> dict:
         if not p_str:
             continue
         p = Path(p_str).expanduser()
-        if p.suffix.lower() in _CODE_EXTENSIONS:
+        if it.get("status", "active") == "active" and p.suffix.lower() in _CODE_EXTENSIONS:
             code_items.append((it, p))
 
     for it, p in code_items:
@@ -420,13 +428,17 @@ def build_workspace_map(home: Path, task: dict) -> dict:
     if cache_dirty:
         _save_cache(home, cache)
 
-    summary_lines = [ln.strip() for ln in str(task.get("map", {}).get("summary") or "").splitlines() if ln.strip()]
+    sources = {it["id"]: it for it in items}
+    saved_map = task.get("map", {})
+    summary = str(saved_map.get("summary") or "").strip()
+    if any(evidence.review_reason(a, sources) for a in saved_map.get("anchors", [])):
+        summary = ""
+    summary_lines = [ln.strip() for ln in summary.splitlines() if ln.strip()]
     fallback_bg = summary_lines[0] if summary_lines else ""
     fallback_next = "\n".join(summary_lines[1:]) if len(summary_lines) > 1 else ""
 
     background = parsed_proj.get("background") or fallback_bg
     # Keep a newer explicit collect, but do not let an old summary hide a hand-edited goal.
-    summary = str(task.get("map", {}).get("summary") or "").strip()
     if parsed_proj.get("explicit_goal"):
         try:
             collected = datetime.fromisoformat(task.get("map", {}).get("updated_at") or "")
@@ -438,7 +450,8 @@ def build_workspace_map(home: Path, task: dict) -> dict:
     conventions = parsed_proj.get("conventions") or ""
     next_steps = parsed_proj.get("next_steps") or fallback_next
     if not conventions:
-        mems = [m.get("content", "") for m in task.get("memories", []) if m.get("status", "active") == "active"]
+        mems = [m.get("content", "") for m in task.get("memories", [])
+                if m.get("status", "active") == "active" and not evidence.review_reason(m, sources)]
         conventions = "\n".join(mems[:3])
 
     is_code_project = bool(code_map_path is not None or code_items)

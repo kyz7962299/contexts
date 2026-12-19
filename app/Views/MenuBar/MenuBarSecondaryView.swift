@@ -845,6 +845,7 @@ struct DecisionListPopoverView: View {
 
     var body: some View {
         let current = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let currentLabel = current.contains { $0.reviewReason != nil } ? "判断 %lld 条" : "现行 %lld 条"
         let previous = task.memories.filter { !$0.isActive }
         let showHistory = current.isEmpty || (history && !previous.isEmpty)
         let rows = showHistory ? previous : current
@@ -867,7 +868,7 @@ struct DecisionListPopoverView: View {
                     LiquidGlassSegmentedControl(
                         selection: $history,
                         options: [
-                            .init(value: false, title: String(format: locale.text("现行 %lld 条"), current.count)),
+                            .init(value: false, title: String(format: locale.text(currentLabel), current.count)),
                             .init(value: true, title: String(format: locale.text("历史 %lld 条"), previous.count)),
                         ]
                     )
@@ -913,6 +914,8 @@ struct DecisionListPopoverView: View {
                     HStack(spacing: 6) {
                         if !memory.isActive {
                             Text(locale.text(memory.isSuperseded ? "已替代" : "已归档"))
+                        } else if memory.reviewReason != nil {
+                            Text(locale.text("待复核")).fontWeight(.semibold)
                         }
                         Text(verbatim: ContextDateFormatter.relativeDateTime(for: memory.createdAt, locale: locale))
                     }
@@ -985,6 +988,12 @@ struct DecisionMemoryPopoverView: View {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 7) {
+                        if memory.isActive, let message = memory.reviewMessage {
+                            Label(locale.text(message), systemImage: "exclamationmark.circle")
+                                .font(.callout.weight(.medium))
+                        } else if memory.isActive, memory.sourceAnchor == nil {
+                            Text(locale.text("未附原文")).font(.footnote)
+                        }
                         let title = memory.decisionTitle
                         if title != memory.content.trimmingCharacters(in: .whitespacesAndNewlines) {
                             Text(verbatim: title)

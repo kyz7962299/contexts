@@ -596,6 +596,7 @@ def build_snapshot(home: Path, *, refresh_map_indexes: bool = False) -> dict:
         for it in items_out:
             it["author_origin"] = workspace_index.classify_material_origin(it, session_signals=sess_signals)
         t_copy["items"] = items_out
+        t_copy["map"] = evidence.reviewed_map(task["map"], items_out)
         t_copy["memories"] = evidence.with_review_status(task.get("memories", []), items_out)
         t_copy["pinned"] = bool(t_copy.get("pinned", False))
         t_copy["collect_mode"], t_copy["effective_collect_mode"] = task_collect_modes(settings, task)
@@ -603,11 +604,11 @@ def build_snapshot(home: Path, *, refresh_map_indexes: bool = False) -> dict:
         t_copy["active_memory_count"] = sum(1 for m in t_copy.get("memories", []) if m.get("status", "active") == "active")
         ws_map = map_parser.build_workspace_map(home, t_copy)
         t_copy["workspace_map"] = ws_map
-        if refresh_map_indexes and not task.get("archived") and ws_map["project_map_path"] and task.get("workspace_path"):
+        if refresh_map_indexes and not task.get("archived") and task.get("workspace_path"):
             ws_path = Path(task["workspace_path"]).expanduser()
             index = ws_path / ".contexts" / "INDEX.md"
             try:
-                if index.is_file() and Path(ws_map["project_map_path"]).stat().st_mtime_ns > index.stat().st_mtime_ns:
+                if workspace_index.handoff_needs_refresh(index, t_copy, ws_map):
                     workspace_index.rebuild_agent_vault(ws_path, task, ws_map, demo_root=demo.workspace_root(home))
             except OSError:
                 pass
@@ -634,7 +635,7 @@ def build_snapshot(home: Path, *, refresh_map_indexes: bool = False) -> dict:
         "onboarding_completed": bool(state.get("onboarding_completed", False)),
         "settings": settings,
         "asr_status": asr_engine.asr_status(settings),
-        "global_map": state.get("global_map", {"summary": "", "updated_at": "", "anchors": []}),
+        "global_map": evidence.reviewed_map(state["global_map"], hydrated_global_stream),
         "global_memories": evidence.with_review_status(state.get("global_memories", []), hydrated_global_stream),
         "global_stream": hydrated_global_stream,
         "global_missing_count": sum(1 for it in hydrated_global_stream if not it.get("exists", True)),
@@ -1023,6 +1024,8 @@ def add_paste_item(home: Path, scope: str, *, text: str = "", image_path: str = 
         save_state(home, state)
 
     index_item_text(home, scope, item)
+    if scope != "global":
+        _refresh_existing_vaults(home, {scope})
     return item
 
 
@@ -1855,9 +1858,9 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
     task_titles = {t["id"]: t["title"] for t in state.get("tasks", [])}
     task_titles["global"] = "Global Memory"
     indexed_items = {
-        (t["id"], i["id"]) for t in state.get("tasks", []) for i in t.get("items", [])
+        (t["id"], i["id"]): i for t in state.get("tasks", []) for i in t.get("items", [])
     }
-    indexed_items.update(("global", i["id"]) for i in state.get("global_stream", []))
+    indexed_items.update({("global", i["id"]): i for i in state.get("global_stream", [])})
 
     # FTS5 query (escape double quotes for safe phrase/token matching)
     safe_tokens = [tok.replace('"', "") for tok in q.split() if tok.replace('"', "")]
@@ -1932,6 +1935,12 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
         finally:
             conn.close()
 
+    for hit in hits:
+        if hit["kind"] == "item":
+            item = indexed_items[(hit["scope_id"], hit["item_id"])]
+            hit["status"] = item.get("status", "active")
+    # Keep historical matches searchable, but prioritize current evidence.
+    hits.sort(key=lambda hit: hit["status"] != "active" or bool(hit.get("review_reason")))
     return hits
 
 

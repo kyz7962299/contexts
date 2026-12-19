@@ -10,6 +10,18 @@ struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
     let createdAt: String
     let supersededById: String
     let sourceAnchor: SourceAnchor?
+    var reviewReason: String?
+
+    var reviewMessage: String? {
+        switch reviewReason {
+        case nil: nil
+        case "incorrect": "来源已标为有误，请核对后再沿用。"
+        case "superseded": "来源已过时，请查阅最新依据。"
+        case "edited": "判断修改后还未重新核对原文。"
+        case "quote_missing": "原文已找不到这段摘录，请重新核对。"
+        default: "来源暂不可用，请核对后再沿用。"
+        }
+    }
 
     var isActive: Bool { status == "active" }
     var isSuperseded: Bool { status == "superseded" }
@@ -73,6 +85,7 @@ struct MemoryItem: Codable, Equatable, Identifiable, Sendable {
         case content
         case status
         case pinned
+        case reviewReason = "review_reason"
         case createdAt = "created_at"
         case supersededById = "superseded_by_id"
         case sourceAnchor = "source_anchor"

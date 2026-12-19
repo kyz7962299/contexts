@@ -160,6 +160,12 @@ def _check_new_sources(anchors, items, annotations):
             raise CollectValidationError(f"Source {iid} is missing, incorrect or superseded. Use current evidence.")
 
 
+def _validate_replacements(ids, memories):
+    current = {m["id"] for m in memories if m.get("status", "active") == "active"}
+    if stale := set(ids) - current:
+        raise CollectValidationError(f"Decision no longer active: {sorted(stale)}. Read current decisions again.")
+
+
 def _recheck_quote(anchor: dict | None, texts: dict[str, str]) -> None:
     # Reuse texts already extracted for collect. A match proves only that
     # the excerpt exists, not that the agent interpreted it correctly.
@@ -273,6 +279,7 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
 
         _check_new_sources(verified_anchors + [m["source_anchor"] for m in new_memories],
                            target_items, annotations_by_id)
+        _validate_replacements(superseded_map, target_memories)
         eligible = {m["id"]: m for m in target_memories
                     if m.get("status", "active") == "active" and not m.get("pinned")}
         for mid in archive_ids:
@@ -280,9 +287,12 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
                 raise CollectValidationError(f"Cannot archive a pinned, missing or inactive decision: {mid}")
             if mid in superseded_map:
                 raise CollectValidationError(f"Cannot archive and supersede the same decision: {mid}")
+        intended = set(superseded_map.values())
         superseded_map = {mid: replacement for mid, replacement in superseded_map.items() if mid in eligible}
         store.check_memory_capacity(scope, target_memories, additions=len(new_memories),
                                     removals=len(archive_ids) + len(superseded_map))
+        if intended - set(superseded_map.values()):
+            raise CollectValidationError("Cannot replace a pinned decision. Resolve the conflict with the user.")
         for mid in archive_ids:
             eligible[mid]["status"] = "archived"
         for mid, replacement in superseded_map.items():
@@ -304,8 +314,8 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
                     it["locator_tag"] = tag[:120]
                 if ann.get("superseded") is True:
                     it["status"] = "superseded"
-                elif ann.get("superseded") is False and it.get("status") != "incorrect":
-                    it["status"] = "active"
+                # Only an explicit item update may restore a withdrawn source.
+                # A routine annotation can carry a stale superseded=false.
 
         existing_map = latest["global_map"] if l_kind == "global" else l_task["map"]
         summary_val = payload.get("map_summary")
@@ -405,8 +415,11 @@ def add_memory_with_supersede(
         l_kind, l_task = store.find_scope(latest, scope)
         memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
         _check_new_sources([anchor], store._scope_items_list(latest, scope), {})
+        _validate_replacements(sup_ids, memories)
         replaced = [m for m in memories if m["id"] in sup_ids and m.get("status", "active") == "active" and not m.get("pinned")]
         store.check_memory_capacity(scope, memories, additions=1, removals=len(replaced))
+        if sup_ids and not replaced:
+            raise CollectValidationError("Cannot replace a pinned decision. Resolve the conflict with the user.")
         for m in replaced:
             m["status"] = "superseded"
             m["superseded_by_id"] = mem_id

@@ -261,9 +261,9 @@ struct MenuBarPrimaryView: View {
     }
 
     private func estimatedPageHeight(for task: ContextTask, showPageDots: Bool) -> CGFloat {
-        let activeCount = min(task.activeMemoryCount, ContextTask.decisionCardLimit)
+        let activeCount = min(task.memories.filter { $0.isActive && $0.reviewReason == nil }.count, ContextTask.decisionCardLimit)
         let decisionRows = Int(ceil(Double(activeCount) / 2.0))
-        let decisionsEstimate: CGFloat = activeCount > 0 ? CGFloat(42 + decisionRows * 98) : 0
+        let decisionsEstimate: CGFloat = !task.memories.isEmpty ? CGFloat(42 + decisionRows * 98) : 0
         let bottomReserve: CGFloat = showPageDots ? 34 : 12
         let raw = 54 + 86 + 72 + decisionsEstimate + 64 + bottomReserve
         return min(max(ceil(raw), minPopoverHeight), maxPopoverHeight)
@@ -1189,7 +1189,9 @@ struct MenuBarPrimaryView: View {
         for task: ContextTask,
         isActivePage: Bool
     ) -> some View {
-        let activeMemories = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let current = task.currentDecisions(excluding: store.optimisticallyDeletedMemoryIds)
+        let activeMemories = current.filter { $0.reviewReason == nil }
+        let pending = current.count - activeMemories.count
         let cards: [DecisionCardModel] = activeMemories.prefix(ContextTask.decisionCardLimit).map { mem in
             let anchor = mem.sourceAnchor.flatMap { anc in task.items.first { $0.id == anc.itemId } }
             let preview = mem.decisionPreview
@@ -1205,7 +1207,7 @@ struct MenuBarPrimaryView: View {
             )
         }
 
-        if !cards.isEmpty || task.memories.contains(where: { !$0.isActive }) {
+        if !cards.isEmpty || pending > 0 || task.memories.contains(where: { !$0.isActive }) {
             let rowStarts = Array(stride(from: 0, to: cards.count, by: 2))
 
             VStack(alignment: .leading, spacing: 9) {
@@ -1220,7 +1222,9 @@ struct MenuBarPrimaryView: View {
                         state.togglePopover(target)
                     } label: {
                         HStack(spacing: 4) {
-                            Text(verbatim: decisionCountLabel(activeMemories, shown: cards.count))
+                            Text(verbatim: pending > 0
+                                ? String(format: locale.text("可用 %lld 条 · 待复核 %lld 条"), activeMemories.count, pending)
+                                : decisionCountLabel(activeMemories, shown: cards.count))
                                 .font(.footnote.monospacedDigit())
                             Image(systemName: "chevron.right")
                                 .font(.caption2.weight(.semibold))
@@ -1523,12 +1527,12 @@ struct MenuBarPrimaryView: View {
     private func onboardingCompletionGuideView(_ guide: PostOnboardingGuideContext) -> some View {
         let takeoverPrompt: String = if guide.isBatch {
             String(
-                format: locale.text("请逐项整理以下 %lld 个项目的上下文。每项先运行 ctxs show --cwd \"<工作区路径>\"，依据不足时再定向读取原文。对照已有讨论，按需更新项目地图和有依据的关键判断。每项目最多保留 10 条影响后续决策的现行判断，保护置顶，合并重复项，阶段性细节用 archive_memory_ids 归档。除非我明确指定了其他任务，否则逐项列出下一步后停止。"),
+                format: locale.text("请逐项整理以下 %lld 个项目的上下文。每项先运行 ctxs show --cwd \"<工作区路径>\"，命令受限时只读 .contexts/INDEX.md。核对会改变下一步、权限或停止条件的原文。对照已有讨论，按需更新项目地图和有依据的关键判断。每项目最多保留 10 条影响后续决策的现行判断，保护置顶，合并重复项，阶段性细节用 archive_memory_ids 归档。除非我明确指定了其他任务，否则逐项列出下一步后停止。"),
                 guide.tasks.count
             ) + "\n" + guide.tasks.map { "- \($0.title): \($0.workspacePath)" }.joined(separator: "\n")
         } else {
             String(
-                format: locale.text("请先运行 ctxs show --cwd \"%@\" 读取项目地图与索引上下文，再对照我们之前的讨论继续推进；如有新的关键判断、资料或方向调整，也请同步更新。"),
+                format: locale.text("请先运行 ctxs show --cwd \"%@\" 读取项目上下文。命令受限时读该目录的 .contexts/INDEX.md。只补查会改变下一步的原文，授权和停止条件须核实，冲突未解时暂停相关操作。按此前讨论继续，并同步新的判断、资料或方向调整。"),
                 guide.workspacePath
             )
         }
