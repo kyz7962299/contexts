@@ -914,6 +914,7 @@ final class ContextsStore {
         let result = await AgentOrganizeDispatcher.runOrganize(
             workspacePath: task.workspacePath,
             contextsHome: snapshot?.home,
+            taskID: task.id,
             preferred: chosen,
             locale: locale,
             onActiveClientChange: { [weak self, taskId = task.id] nextAgent in

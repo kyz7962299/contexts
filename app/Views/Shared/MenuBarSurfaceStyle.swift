@@ -1613,6 +1613,10 @@ enum AgentOrganizeActionRunner {
                     state.showToast(String(format: locale.text("%@ 未登录或凭证已失效，已复制整理提示词"), clientName), duration: 4.8)
                 case .timedOut:
                     state.showToast(String(format: locale.text("%@ 整理超时，已复制整理提示词"), clientName), duration: 4.5)
+                case .permissionDenied:
+                    state.showToast(String(format: locale.text("%@ 操作被拒绝，已复制整理提示词"), clientName), duration: 4.8)
+                case .unconfirmed:
+                    state.showToast(String(format: locale.text("未确认 %@ 整理结果，已复制提示词"), clientName), duration: 4.8)
                 case .other:
                     state.showToast(String(format: locale.text("%@ 整理未完成，已复制整理提示词"), clientName), duration: 4.5)
                 }

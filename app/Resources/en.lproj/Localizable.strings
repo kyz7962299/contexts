@@ -695,6 +695,8 @@
 "还没用上；下次跟 Agent 聊这个项目时它会自动来取资料" = "Not used yet — your Agent will pull context automatically next time you chat";
 "%@ 未登录或凭证已失效，已复制整理提示词" = "%@ isn't signed in or its credentials expired — organize prompt copied";
 "%@ 整理超时，已复制整理提示词" = "%@ timed out — organize prompt copied";
+"%@ 操作被拒绝，已复制整理提示词" = "%@ action denied. Prompt copied.";
+"未确认 %@ 整理结果，已复制提示词" = "%@ result unconfirmed. Prompt copied.";
 "%@ 整理未完成，已复制整理提示词" = "%@ didn't finish organizing — organize prompt copied";
 "目标变更" = "Goal Shifts";
 "无（沿初始目标推进）" = "None — following original goal";

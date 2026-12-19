@@ -200,7 +200,16 @@ private final class OrganizeReadinessCache: @unchecked Sendable {
 enum OrganizeFailureKind: Sendable {
     case notAuthenticated
     case timedOut
+    case permissionDenied
+    case unconfirmed
     case other
+
+    var canTryAnotherClient: Bool {
+        switch self {
+        case .notAuthenticated, .other: true
+        case .timedOut, .permissionDenied, .unconfirmed: false
+        }
+    }
 }
 
 enum OrganizeDispatchResult: Sendable {
@@ -316,6 +325,7 @@ enum AgentOrganizeDispatcher: Sendable {
     static func runOrganize(
         workspacePath: String,
         contextsHome: String?,
+        taskID: String? = nil,
         preferred: OrganizeAgentChoice = currentPreference,
         locale: Locale = .current,
         onActiveClientChange: (@Sendable (String) -> Void)? = nil
@@ -354,6 +364,7 @@ enum AgentOrganizeDispatcher: Sendable {
                 prompt: prompt,
                 workspacePath: cleanWorkspace,
                 contextsHome: resolvedHome,
+                taskID: taskID,
                 searchDirs: searchDirs
             )
             switch singleResult {
@@ -367,7 +378,7 @@ enum AgentOrganizeDispatcher: Sendable {
                     OrganizeReadinessCache.shared.markAuthFailed(target.choice, reason: reason)
                 }
                 lastFailure = singleResult
-                if preferred == .auto, idx + 1 < candidates.count, kind != .timedOut {
+                if preferred == .auto, idx + 1 < candidates.count, kind.canTryAnotherClient {
                     continue
                 }
                 return singleResult
@@ -381,6 +392,7 @@ enum AgentOrganizeDispatcher: Sendable {
         prompt: String,
         workspacePath cleanWorkspace: String,
         contextsHome resolvedHome: String,
+        taskID: String?,
         searchDirs: [URL]
     ) async -> OrganizeDispatchResult {
         let ephemeralSessionId = target.choice == .claude ? UUID().uuidString.lowercased() : nil
@@ -409,7 +421,8 @@ enum AgentOrganizeDispatcher: Sendable {
             if !resolvedHome.isEmpty {
                 env["CONTEXTS_HOME"] = resolvedHome
             }
-            env["CONTEXTS_ORGANIZE_RUN_ID"] = UUID().uuidString
+            let runID = UUID().uuidString
+            env["CONTEXTS_ORGANIZE_RUN_ID"] = runID
             env["CONTEXTS_ORGANIZE_CLIENT"] = target.clientName
             process.environment = env
 
@@ -476,14 +489,28 @@ enum AgentOrganizeDispatcher: Sendable {
                 )
             }
 
-            let errStr = String(data: errData, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let combined = [errStr, outStr].filter { !$0.isEmpty }.joined(separator: "\n")
-
-            if !timedOut && process.terminationStatus == 0 {
+            let exitedCleanly = !timedOut && process.terminationStatus == 0
+            if target.choice == .antigravity, !timedOut {
+                let failure = antigravityFailure(outData)
+                // A confirmed collect can explain a missing reply. Don't replay a write
+                // through another client if the original process subsequently fails.
+                if !exitedCleanly || failure != nil, collected(home: resolvedHome, taskID: taskID, runID: runID) {
+                    if exitedCleanly { return .succeeded(clientName: target.clientName) }
+                    return .failed(clientName: target.clientName, kind: .unconfirmed,
+                                   reason: "Antigravity exited after collect", prompt: prompt)
+                }
+                if let failure, exitedCleanly || failure == .permissionDenied {
+                    return .failed(clientName: target.clientName, kind: failure,
+                                   reason: "Unconfirmed Antigravity result", prompt: prompt)
+                }
+            }
+            if exitedCleanly {
                 return OrganizeDispatchResult.succeeded(clientName: target.clientName)
             }
 
+            let errStr = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let combined = [errStr, outStr].filter { !$0.isEmpty }.joined(separator: "\n")
             let failureKind = classifyFailure(output: combined, timedOut: timedOut)
             let reason = combined.isEmpty ? "exit \(process.terminationStatus)" : combined
             return OrganizeDispatchResult.failed(
@@ -495,12 +522,38 @@ enum AgentOrganizeDispatcher: Sendable {
         }.value
     }
 
+    /// A zero exit and SUCCESS can accompany a denied tool and an empty response.
+    /// Individual step errors are not terminal: the agent can recover and answer.
+    private static func antigravityFailure(_ data: Data) -> OrganizeFailureKind? {
+        guard let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let result = event["result"] as? [String: Any] else { return .unconfirmed }
+        if let denied = result["denied_actions"] as? [Any], !denied.isEmpty {
+            return .permissionDenied
+        }
+        guard result["status"] as? String == "SUCCESS",
+              let answer = result["response"] as? String,
+              !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .unconfirmed }
+        return nil
+    }
+
+    private static func collected(home: String, taskID: String?, runID: String) -> Bool {
+        guard !home.isEmpty, let taskID, !taskID.isEmpty else { return false }
+        let log = URL(filePath: home, directoryHint: .isDirectory).appending(path: "activity.jsonl")
+        guard let data = try? Data(contentsOf: log) else { return false }
+        return data.split(separator: 10).reversed().contains { line in
+            guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return false }
+            return event["run_id"] as? String == runID && event["scope"] as? String == taskID
+                && event["command"] as? String == "collect"
+        }
+    }
+
     /// A tool can inherit the CLI's pipe and keep it open after the CLI exits.
     /// Drain buffered output, but never wait for that tool to close the descriptor.
     static func drain(_ pipe: Pipe, process: Process, progress: OrganizeDeadline? = nil) -> Data {
         let handle = pipe.fileHandleForReading
         var descriptor = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
         var data = Data()
+        var lastLine = Data()
         while true {
             let ready = poll(&descriptor, 1, 250)
             if ready < 0 && errno == EINTR { continue }
@@ -508,14 +561,22 @@ enum AgentOrganizeDispatcher: Sendable {
             guard ready > 0, descriptor.revents & Int16(POLLIN) != 0 else { break }
             let chunk = handle.availableData
             if chunk.isEmpty { break }
-            data.append(chunk)
             if let progress {
                 progress.receivedProgress()
-                data = data.suffix(8192)
+                // Keep the final record intact even when it spans multiple reads or exceeds 8 KiB.
+                var rest = chunk[...]
+                while let newline = rest.firstIndex(of: 10) {
+                    data.append(rest[..<newline])
+                    if !data.isEmpty { lastLine = data }
+                    data = Data()
+                    rest = rest[rest.index(after: newline)...]
+                }
+                data.append(rest)
+            } else {
+                data.append(chunk)
             }
         }
-        // agy stream events may contain tool transcripts. Only inspect the final result for errors.
-        return progress == nil ? data : Data(data.split(separator: 10).last ?? Data())
+        return data.isEmpty ? lastLine : data
     }
 
     private static func evaluateLocalReadiness(
