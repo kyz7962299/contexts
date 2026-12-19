@@ -152,7 +152,7 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
                 host.view.layer?.backgroundColor = .clear
 
                 let pop = NSPopover()
-                pop.animates = true
+                pop.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
                 pop.behavior = interactiveDismissDisabled ? .applicationDefined : .transient
                 pop.delegate = self
                 pop.contentSize = NSSize(width: width, height: currentHeight)
@@ -161,7 +161,11 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
                 self.popover = pop
                 self.hostingController = host
 
-                pop.show(relativeTo: anchorView.bounds, of: anchorView, preferredEdge: preferredEdge)
+                show(pop, at: anchorView, in: window)
+                guard pop.isShown else {
+                    finishDismissal()
+                    return
+                }
                 if NSApp.isActive {
                     pop.contentViewController?.view.window?.makeKey()
                 }
@@ -169,6 +173,30 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
             } else {
                 closePopoverIfShown()
             }
+        }
+
+        private func show(_ pop: NSPopover, at anchor: NSView, in window: NSWindow) {
+            let visible = anchor.visibleRect.intersection(anchor.bounds)
+            let parent = anchorState?.presentationEdge ?? .minY
+            if let root = window.contentView, let screen = window.screen {
+                let left = window.frame.minX - screen.visibleFrame.minX
+                let right = screen.visibleFrame.maxX - window.frame.maxX
+                // A card can be deep inside the panel, or scrolled out of
+                // sight when invoked from the toolbar. Use the panel edge
+                // at the card's height so neither window covers the other.
+                if visible.isEmpty || (parent != .minY && max(left, right) >= width + 24) {
+                    let edge: NSRectEdge = left > right ? .minX : .maxX
+                    var strip = root.bounds
+                    if !visible.isEmpty {
+                        strip.origin.y = root.convert(visible, from: anchor).midY - 1
+                        strip.size.height = 2
+                    }
+                    pop.show(relativeTo: strip, of: root, preferredEdge: edge)
+                    return
+                }
+            }
+            let inward = parent == .minY ? preferredEdge : parent
+            pop.show(relativeTo: visible, of: anchor, preferredEdge: inward)
         }
 
         private func scheduleResize(to rawHeight: CGFloat) {
@@ -181,7 +209,7 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
             let item = DispatchWorkItem { [weak self] in
                 guard let self, !self.isTornDown, let pop = self.popover else { return }
                 let target = NSSize(width: self.width, height: self.currentHeight)
-                if pop.isShown {
+                if pop.isShown && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                     NSAnimationContext.runAnimationGroup { ctx in
                         ctx.duration = 0.20
                         ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
@@ -246,12 +274,16 @@ private struct AppKitPopoverAnchorRepresentable<PopoverContent: View>: NSViewRep
         }
 
         func popoverDidClose(_ notification: Notification) {
+            finishDismissal()
+        }
+
+        private func finishDismissal() {
             clearSecondaryAnchorAsync(matching: hostingController?.view)
             popover = nil
             hostingController = nil
             desiredPresented = false
             DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isTornDown else { return }
+                guard let self, !self.isTornDown, self.popover == nil else { return }
                 if self.isPresentedBinding.wrappedValue {
                     self.isPresentedBinding.wrappedValue = false
                 }

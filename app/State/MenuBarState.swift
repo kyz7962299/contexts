@@ -158,7 +158,13 @@ final class MenuBarState {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored var onToastChange: ((String?) -> Void)?
     @ObservationIgnored var onHoverPreviewToastChange: ((String?) -> Void)?
-    @ObservationIgnored weak var activeSecondaryAnchorView: NSView?
+    @ObservationIgnored var presentationEdge: NSRectEdge = .minY
+    @ObservationIgnored var onSecondaryAnchorChange: (() -> Void)?
+    @ObservationIgnored weak var activeSecondaryAnchorView: NSView? {
+        didSet {
+            if oldValue !== activeSecondaryAnchorView { onSecondaryAnchorChange?() }
+        }
+    }
     @ObservationIgnored var healthTileShockwaveOrigin = CGPoint(x: 0.81, y: 0.54)
     @ObservationIgnored private var switchPopoverTask: Task<Void, Never>?
     @ObservationIgnored private var lastDismissedTarget: AnchoredPopoverTarget?

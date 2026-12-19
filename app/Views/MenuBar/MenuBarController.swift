@@ -51,10 +51,6 @@ private final class MenuBarDropOverlayView: NSView {
     }
 }
 
-private enum FloatingGlassPanel {
-    static let margin: CGFloat = 18
-}
-
 private enum FloatingToastContent: Equatable {
     case action(message: String)
     case hoverPreview(message: String)
@@ -80,6 +76,8 @@ private final class UnifiedFloatingToastModel {
 
 private struct UnifiedFloatingToastView: View {
     let model: UnifiedFloatingToastModel
+    let fromDock: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let onSelectNotice: (GoalUpdateNotice) -> Void
     let onCycleNotice: () -> Void
     let onAutoExpireNotice: (GoalUpdateNotice) -> Void
@@ -103,12 +101,12 @@ private struct UnifiedFloatingToastView: View {
                         content.isInteractive ? .regular.interactive() : .regular,
                         in: .capsule
                     )
-                    .padding(FloatingGlassPanel.margin)
-                    .offset(y: model.isPresented ? 0 : -10)
-                    .scaleEffect(model.isPresented ? 1.0 : 0.96, anchor: .top)
+                    .padding(FloatingToastLayout.margin)
+                    .offset(y: model.isPresented || reduceMotion ? 0 : (fromDock ? 8 : -8))
+                    .scaleEffect(model.isPresented || reduceMotion ? 1 : 0.96, anchor: fromDock ? .bottom : .top)
                     .opacity(model.isPresented ? 1.0 : 0.0)
-                    .animation(.smooth(duration: 0.24), value: model.content)
-                    .animation(.spring(response: 0.30, dampingFraction: 0.85), value: model.isPresented)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: model.content)
+                    .animation(reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.30, dampingFraction: 0.88), value: model.isPresented)
                     .onHover { inside in
                         isHovering = inside
                     }
@@ -282,11 +280,17 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var settingsWindow: NSWindow?
     private let settingsNavigation = SettingsNavigation()
     private lazy var dockAnchor = DockPopoverAnchor()
-    private var isDockPresentation = false
+    private var presentationEdge: NSRectEdge { state.presentationEdge }
+    private var isDockPresentation: Bool { presentationEdge != .minY }
     private var placement: AppIconPlacement?
     private var hasPresentedInterface = false
-    private var closingPrimary = false
-    private var pendingReopen = false
+    private enum Destination {
+        case primary(fromDock: Bool)
+        case activity(fromDock: Bool)
+    }
+    private var closingPanel: NSPopover?
+    private var pendingDestination: Destination?
+    private var pendingDemoToast: (message: String, duration: TimeInterval)?
     private let toastModel = UnifiedFloatingToastModel()
     private var toastPanel: NSPanel?
     private var primaryVisibility: NSKeyValueObservation?
@@ -325,6 +329,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
         self.state.onHoverPreviewToastChange = { [weak self] _ in
             self?.syncUnifiedFloatingPill()
+        }
+        self.state.onSecondaryAnchorChange = { [weak self] in
+            guard let self, self.toastPanel?.isVisible == true else { return }
+            self.repositionFloatingOverlays(animated: false)
+            self.syncFloatingAnchorObservers()
         }
         self.store.onGoalNoticesChange = { [weak self] _ in
             self?.syncUnifiedFloatingPill()
@@ -436,7 +445,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         let item = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let nextSize = NSSize(width: 412, height: self.currentPrimaryHeight)
-            if self.popover.isShown {
+            if self.popover.isShown && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 let hasVisibleToast = self.toastPanel?.isVisible == true
                 NSAnimationContext.runAnimationGroup { ctx in
                     ctx.duration = 0.20
@@ -487,20 +496,15 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
                 if self.store.activityPulseToken != lastPulse {
                     lastPulse = self.store.activityPulseToken
-                    self.state.followLatestActivity(from: self.store)
+                    if !self.state.hasActiveChildPopover && !self.state.isPresentingModalPanel {
+                        self.state.followLatestActivity(from: self.store)
+                    }
                 }
 
                 let shouldLockParent = self.state.hasActiveChildPopover || self.state.isPresentingModalPanel
                 if shouldLockParent != lastChildLock {
                     lastChildLock = shouldLockParent
                     self.popover.behavior = shouldLockParent ? .applicationDefined : .transient
-                    if self.toastPanel?.isVisible == true {
-                        Task { @MainActor [weak self] in
-                            try? await Task.sleep(for: .milliseconds(30))
-                            self?.repositionFloatingOverlays(animated: true)
-                            self?.syncFloatingAnchorObservers()
-                        }
-                    }
                 }
             }
         }
@@ -522,6 +526,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     private func handleAppResignedActive() {
+        pendingDestination = nil
+        pendingDemoToast = nil
         closeActivityPopoverIfShown()
         hideFloatingPill(animated: false)
         guard !state.isPresentingModalPanel, !state.allowsDropWhileInactive, popover.isShown else { return }
@@ -536,17 +542,22 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     private func togglePopover() {
-        closeActivityPopoverIfShown()
-        if popover.isShown {
-            MenuBarState.resignTextFocus()
+        if closingPanel === popover && !isDockPresentation {
+            pendingDestination = nil
+            return
+        }
+        if popover.isShown && !isDockPresentation {
+            pendingDestination = nil
             state.presentPopover(nil)
             popover.behavior = .transient
             popover.performClose(nil)
             return
         }
-
-        let elapsedSinceClose = ProcessInfo.processInfo.systemUptime - lastPopoverCloseTime
-        guard elapsedSinceClose >= 0.25 else { return }
+        // AppKit may dismiss a transient window on the mouse-down that
+        // triggered this same menu bar button. A Dock-to-menu switch is new.
+        if !isDockPresentation && ProcessInfo.processInfo.systemUptime - lastPopoverCloseTime < 0.25 {
+            return
+        }
         openPopover()
     }
 
@@ -556,42 +567,54 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     func reopen() {
-        // A transient popover can already be invisible while AppKit still
-        // reports isShown. Wait for didClose before reusing its window.
-        if closingPrimary {
-            pendingReopen = true
-            return
-        }
         openPopover(fromDock: placement?.showsDockIcon == true)
     }
 
     private func present(_ panel: NSPopover, fromDock: Bool) {
-        if fromDock || !statusItem.isVisible || statusItem.button?.window == nil {
-            isDockPresentation = true
-            dockAnchor.show(panel)
+        panel.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if fromDock {
+            dockAnchor.show(panel) { state.presentationEdge = $0 }
         } else if let button = statusItem.button {
-            isDockPresentation = false
+            state.presentationEdge = .minY
             panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            button.highlight(true)
+            button.highlight(panel.isShown)
         }
     }
 
-    func openPopover(fromDock: Bool = false) {
+    // Both transient popovers share one anchor. Do not move or reuse it
+    // until AppKit has actually released the previous presentation.
+    private func preparePresentation(_ destination: Destination, replacing other: NSPopover?) -> Bool {
         hasPresentedInterface = true
-        closeActivityPopoverIfShown()
-        state.sync(with: store)
-        popover.behavior = (state.hasActiveChildPopover || state.isPresentingModalPanel) ? .applicationDefined : .transient
+        guard !state.isPresentingModalPanel else { return false }
+        if closingPanel != nil {
+            pendingDestination = destination
+            return false
+        }
+        guard let other, other.isShown else { return true }
+        pendingDestination = destination
+        if other === popover {
+            state.presentPopover(nil)
+            other.behavior = .transient
+        }
+        other.performClose(nil)
+        return false
+    }
 
+    private func useDock(_ requested: Bool) -> Bool {
+        (requested && placement?.showsDockIcon == true) || !statusItem.isVisible || statusItem.button?.window == nil
+    }
+
+    func openPopover(fromDock: Bool = false) {
+        let dock = useDock(fromDock)
+        let replacePrimary = popover.isShown && dock != isDockPresentation
+        guard preparePresentation(.primary(fromDock: dock), replacing: replacePrimary ? popover : activityPopover) else { return }
+        state.sync(with: store)
+        popover.behavior = state.hasActiveChildPopover ? .applicationDefined : .transient
         NSApp.activate()
         if !popover.isShown {
-            present(popover, fromDock: fromDock)
+            present(popover, fromDock: dock)
         }
         popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
-
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(45))
-            self?.syncUnifiedFloatingPill()
-        }
         Task { await store.refresh() }
     }
 
@@ -604,6 +627,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     private func showStatusContextMenu(event _: NSEvent) {
         guard let button = statusItem.button else { return }
+        pendingDestination = nil
         closeActivityPopoverIfShown()
         if popover.isShown {
             MenuBarState.resignTextFocus()
@@ -664,7 +688,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 keyEquivalent: ""
             )
             demoLangItem.target = self
-            demoLangItem.representedObject = isZh ? "en" : "zh"
+            demoLangItem.representedObject = (isZh ? "en" : "zh", forDock)
             demoLangItem.isEnabled = !isSwitchingDemoLanguage
             demoLangItem.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
             menu.addItem(demoLangItem)
@@ -721,7 +745,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     @objc private func handleMenuToggleDemoLanguage(_ sender: NSMenuItem) {
-        guard !isSwitchingDemoLanguage, let nextDemoLang = sender.representedObject as? String else { return }
+        guard !isSwitchingDemoLanguage, let (nextDemoLang, fromDock) = sender.representedObject as? (String, Bool) else { return }
         isSwitchingDemoLanguage = true
         state.presentPopover(nil)
         let currentTaskId = state.selectedTaskId
@@ -730,10 +754,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             guard let self else { return }
             defer { self.isSwitchingDemoLanguage = false }
             guard let result = await self.store.switchDemoLanguage(to: nextDemoLang, selectedTaskId: currentTaskId) else {
-                if !self.popover.isShown {
-                    self.openPopover()
-                }
-                self.state.showToast(self.localeProvider().text("无法切换演示语言"), duration: 3.6)
+                self.showDemoToast(self.localeProvider().text("无法切换演示语言"), duration: 3.6, fromDock: fromDock)
                 return
             }
             let appLanguage: AppLanguage = result.lang == "en" ? .en : .zhHans
@@ -742,12 +763,18 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 self.state.selectedTaskId = result.selectedTaskId
             }
             self.state.sync(with: self.store)
-            if !self.popover.isShown {
-                self.openPopover()
-            }
             let newLoc = self.localeProvider()
             let toastKey = appLanguage == .en ? "已切换演示语言：English" : "已切换演示语言：简体中文"
-            self.state.showToast(newLoc.text(toastKey), duration: 2.6)
+            self.showDemoToast(newLoc.text(toastKey), duration: 2.6, fromDock: fromDock)
+        }
+    }
+
+    private func showDemoToast(_ message: String, duration: TimeInterval, fromDock: Bool) {
+        if state.toastSession != nil && isDockPresentation == useDock(fromDock) {
+            state.showToast(message, duration: duration)
+        } else {
+            pendingDemoToast = (message, duration)
+            openPopover(fromDock: fromDock)
         }
     }
 
@@ -766,9 +793,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     private func openRecentActivityPopover(fromDock: Bool = false) {
-        pendingReopen = false
-        hasPresentedInterface = true
-        if popover.isShown { popover.performClose(nil) }
+        pendingDemoToast = nil
+        let dock = useDock(fromDock)
+        let replaceActivity = activityPopover?.isShown == true && dock != isDockPresentation
+        guard preparePresentation(.activity(fromDock: dock), replacing: replaceActivity ? activityPopover : popover) else { return }
         if activityPopover == nil {
             currentActivityHeight = RecentCollaborationPopoverView.initialHeight(for: store.recentActivities)
             let pop = NSPopover()
@@ -789,7 +817,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
         guard let activityPopover else { return }
         NSApp.activate()
-        present(activityPopover, fromDock: fromDock)
+        if !activityPopover.isShown { present(activityPopover, fromDock: dock) }
         activityPopover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
         Task { await store.refresh() }
     }
@@ -804,7 +832,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private func beginPrimaryToasts() {
         if !store.goalUpdateNotices.isEmpty { store.clearGoalUpdateNotices() }
         state.beginToastSession()
-        syncUnifiedFloatingPill()
+        if let toast = pendingDemoToast {
+            pendingDemoToast = nil
+            state.showToast(toast.message, duration: toast.duration)
+        } else {
+            syncUnifiedFloatingPill()
+        }
     }
 
     private func endPrimaryToasts() {
@@ -832,8 +865,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     func popoverWillClose(_ notification: Notification) {
-        if notification.object as? NSPopover === popover {
-            closingPrimary = true
+        closingPanel = notification.object as? NSPopover
+        if closingPanel === popover {
             primaryVisibility = nil
             endPrimaryToasts()
         }
@@ -841,21 +874,24 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         let closedPopover = notification.object as? NSPopover
+        if closedPopover === closingPanel { closingPanel = nil }
         if !popover.isShown && activityPopover?.isShown != true {
             statusItem.button?.highlight(false)
             if isDockPresentation { dockAnchor.hide() }
         }
         if closedPopover === popover {
-            closingPrimary = false
             primaryVisibility = nil
             endPrimaryToasts()
             lastPopoverCloseTime = ProcessInfo.processInfo.systemUptime
-            state.activePopover = nil
+            state.presentPopover(nil)
             popover.behavior = .transient
-            if pendingReopen {
-                pendingReopen = false
-                reopen()
-            }
+        }
+        let next = pendingDestination
+        pendingDestination = nil
+        switch next {
+        case .primary(let dock): openPopover(fromDock: dock)
+        case .activity(let dock): openRecentActivityPopover(fromDock: dock)
+        case nil: break
         }
     }
 
@@ -887,6 +923,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         AnyView(
             UnifiedFloatingToastView(
                 model: toastModel,
+                fromDock: isDockPresentation,
                 onSelectNotice: { [weak self] notice in
                     guard let self else { return }
                     self.state.selectedTaskId = notice.taskId
@@ -941,9 +978,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             let boundsInWindow = contentView.convert(contentView.bounds, to: nil)
             var screenRect = popWin.convertToScreen(boundsInWindow)
             if let predictedHeight {
-                let delta = predictedHeight - screenRect.height
-                if !isDockPresentation { screenRect.origin.y -= delta }
-                screenRect.size.height = predictedHeight
+                screenRect = FloatingToastLayout.resized(screenRect, height: predictedHeight, edge: presentationEdge,
+                                                         visible: popWin.screen?.visibleFrame ?? screenRect)
             }
             return (screenRect, popWin)
         }
@@ -973,7 +1009,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             return
         }
         clearFloatingAnchorObservers()
-        for win in validWindows {
+        for win in validWindows where observedFloatingAnchorWindows[ObjectIdentifier(win)] == nil {
             observedFloatingAnchorWindows[ObjectIdentifier(win)] = win
             let resizeObs = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResizeNotification,
@@ -1005,31 +1041,18 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         observedFloatingAnchorWindows.removeAll()
     }
 
-    private func clampedFrame(x: CGFloat, y: CGFloat, size: NSSize, relativeTo anchorWindow: NSWindow?) -> NSRect {
-        if let visible = (anchorWindow?.screen ?? NSScreen.main)?.visibleFrame {
-            let margin = FloatingGlassPanel.margin
-            let minY = visible.minY + 6 - margin
-            let maxX = visible.maxX - size.width - 8 + margin
-            let clampedX = min(max(x, visible.minX + 8 - margin), max(visible.minX + 8 - margin, maxX))
-            return NSRect(x: clampedX, y: max(y, minY), width: size.width, height: size.height)
-        }
-        return NSRect(x: x, y: y, width: size.width, height: size.height)
-    }
-
     private func targetToastFrame(for panelSize: NSSize, predictedHeight: CGFloat? = nil) -> NSRect {
-        let (anchorRect, anchorWindow) = resolvedToastAnchor(predictedPrimaryHeight: predictedHeight)
-        guard anchorRect != .zero else {
-            return .zero
+        let (anchor, window) = resolvedToastAnchor(predictedPrimaryHeight: predictedHeight)
+        guard anchor != .zero, let visible = (window?.screen ?? NSScreen.main)?.visibleFrame else { return .zero }
+        let other: NSRect?
+        if window === popover.contentViewController?.view.window {
+            let child = state.activeSecondaryAnchorView?.window
+            other = child?.isVisible == true ? child?.frame : nil
+        } else {
+            other = resolvedPrimaryPopoverRect(predictedHeight: predictedHeight).rect
         }
-        let margin = FloatingGlassPanel.margin
-        let pillHeight = panelSize.height - margin * 2
-        let x = round(anchorRect.midX - panelSize.width * 0.5)
-        var y = round(anchorRect.minY - 8 - pillHeight - margin)
-        if isDockPresentation, let visible = anchorWindow?.screen?.visibleFrame,
-           anchorRect.maxY + 8 + pillHeight < visible.maxY {
-            y = round(anchorRect.maxY + 8 - margin)
-        }
-        return clampedFrame(x: x, y: y, size: panelSize, relativeTo: anchorWindow)
+        return FloatingToastLayout.frame(size: panelSize, edge: presentationEdge, anchor: anchor,
+                                         visible: visible, avoiding: other)
     }
 
     private func syncFloatingAnchorObservers() {
@@ -1037,9 +1060,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             clearFloatingAnchorObservers()
             return
         }
-        let toastAnchor = resolvedToastAnchor()
-        let primaryAnchor = resolvedPrimaryPopoverRect()
-        bindFloatingAnchorWindows([toastAnchor.window, primaryAnchor.window])
+        bindFloatingAnchorWindows([popover.contentViewController?.view.window, state.activeSecondaryAnchorView?.window])
     }
 
     private func minimumPillWidthFloor(for content: FloatingToastContent) -> CGFloat {
@@ -1079,7 +1100,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         minPillWidth: CGFloat,
         pillHeightRange: ClosedRange<CGFloat>
     ) -> NSSize {
-        let m2 = FloatingGlassPanel.margin * 2
+        let m2 = FloatingToastLayout.margin * 2
         let fitted = hosting.sizeThatFits(in: NSSize(width: maxPillWidth + m2, height: 64 + m2))
         let floorWidth = minimumPillWidthFloor(for: content) + m2
         let desiredWidth = max(minPillWidth + m2, max(ceil(fitted.width), floorWidth))
@@ -1145,10 +1166,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
         if wasVisible {
             hosting.view.frame = NSRect(origin: .zero, size: panelSize)
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().setFrame(target, display: true)
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || !panel.frame.intersects(target) {
+                panel.setFrame(target, display: true)
+            } else {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.22
+                    ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                    panel.animator().setFrame(target, display: true)
+                }
             }
         } else {
             toastModel.isPresented = false
@@ -1191,7 +1216,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         guard let toastPanel, toastPanel.isVisible else { return }
         let target = targetToastFrame(for: toastPanel.frame.size, predictedHeight: predictedHeight)
         guard target.width > 0 else { return hideFloatingPill(animated: false) }
-        if animated {
+        if animated && toastPanel.frame.intersects(target) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.22
                 ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
@@ -1220,7 +1245,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     func openSettings() {
-        pendingReopen = false
+        pendingDestination = nil
+        pendingDemoToast = nil
         hasPresentedInterface = true
         closeActivityPopoverIfShown()
         hideFloatingPill(animated: false)
