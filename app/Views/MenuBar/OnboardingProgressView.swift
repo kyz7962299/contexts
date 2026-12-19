@@ -21,33 +21,91 @@ struct OnboardingProgressView: View {
                         .buttonStyle(.glassProminent)
                 }
             } else {
-                if !batch.title.isEmpty { projectName }
-                Text(batch.event.stage.label(in: locale))
-                    .font(.callout)
-                ProgressView(value: Double(batch.completed), total: Double(batch.total))
-                    .progressViewStyle(.linear)
-                    .accessibilityLabel(locale.text("接入进度"))
-                HStack {
-                    Text(String(format: locale.text("已完成 %lld/%lld"), batch.completed, batch.total))
-                    Spacer()
-                    TimelineView(.periodic(from: batch.started, by: 1)) { tick in
-                        Text(verbatim: Locale.formatDuration(tick.date.timeIntervalSince(batch.started)))
-                            .monospacedDigit()
-                            .accessibilityLabel(locale.text("已用时间"))
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 12) {
+                        projectName
+                        Spacer(minLength: 0)
+                        if batch.total > 1 {
+                            Text(String(format: locale.text("已接入 %lld/%lld"), batch.completed, batch.total))
+                                .font(.callout.monospacedDigit())
+                                .fixedSize()
+                        }
                     }
+
+                    VStack(spacing: 8) {
+                        HStack {
+                            Text(batch.event.stage.label(in: locale))
+                            Spacer()
+                            if let done = batch.event.done {
+                                if let total = batch.event.total {
+                                    Text(verbatim: "\(done) / \(total)")
+                                } else {
+                                    Text(String(format: locale.text("已检查 %lld 项"), done))
+                                }
+                            }
+                        }
+                        .font(.callout.monospacedDigit())
+                        ProgressView(value: batch.event.fraction)
+                            .progressViewStyle(ImportStepBar())
+                            .accessibilityLabel(batch.event.stage.label(in: locale))
+                    }
+
+                    TimelineView(.periodic(from: batch.started, by: 1)) { tick in
+                        HStack {
+                            let elapsed = Locale.formatDuration(tick.date.timeIntervalSince(batch.started))
+                            Text(String(format: locale.text("已用 %@"), elapsed))
+                            Spacer()
+                            if let seconds = batch.estimatedStageSeconds(at: tick.date) {
+                                let remaining = Locale.formatDuration(Double(seconds))
+                                Text(String(format: locale.text("这一步约剩 %@"), remaining))
+                            }
+                        }
+                        .font(.callout.monospacedDigit())
+                    }
+
+                    Text(locale.text("可以收起面板，接入会在后台继续。"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.callout)
-                .foregroundStyle(.secondary)
             }
         }
-        .padding(.horizontal, 34)
+        .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, minHeight: 240)
     }
 
     private var projectName: some View {
-        Text(verbatim: batch.title)
+        Text(verbatim: batch.title.isEmpty ? locale.text("正在接入项目") : batch.title)
             .font(.headline)
             .lineLimit(1)
             .truncationMode(.middle)
+    }
+}
+
+private struct ImportStepBar: ProgressViewStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        GeometryReader { geometry in
+            Capsule()
+                .fill(.primary.opacity(0.1))
+                .overlay(alignment: .leading) {
+                    let width = geometry.size.width
+                    if let fraction = configuration.fractionCompleted {
+                        Capsule()
+                            .fill(.tint)
+                            .frame(width: width * fraction)
+                    } else {
+                        // Scanning has no known total. A moving segment conveys activity only.
+                        Capsule()
+                            .fill(.tint)
+                            .frame(width: width / 4)
+                            .phaseAnimator(reduceMotion ? [0.5] : [0.0, 1.0]) { bar, phase in
+                                bar.offset(x: width * 0.75 * phase)
+                            } animation: { _ in .easeInOut(duration: 1.25) }
+                    }
+                }
+        }
+        .frame(height: 6)
     }
 }

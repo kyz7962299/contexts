@@ -19,6 +19,13 @@ struct OnboardingEvent: Decodable, Sendable {
     let index: Int
     let completed: Int
     let stage: Stage
+    var done: Int?
+    var total: Int?
+
+    var fraction: Double? {
+        guard let done, let total, total > 0 else { return nil }
+        return Double(done) / Double(total)
+    }
 }
 
 struct OnboardingFailure: Decodable, Sendable {
@@ -36,13 +43,18 @@ struct OnboardingFailure: Decodable, Sendable {
 @MainActor @Observable
 final class OnboardingBatch {
     let total: Int
+    let isTakeover: Bool
     private(set) var pending: [[String: Any]]
     private(set) var successes: [PostOnboardingTaskSummary] = []
     private(set) var failures: [OnboardingFailure] = []
     private(set) var started = Date()
     private(set) var event = OnboardingEvent(index: 0, completed: 0, stage: .create)
 
-    init(entries: [[String: Any]]) {
+    private var stageStarted = Date()
+    private var lastUpdate = Date()
+
+    init(entries: [[String: Any]], isTakeover: Bool = true) {
+        self.isTakeover = isTakeover
         total = entries.count
         pending = entries
     }
@@ -54,13 +66,28 @@ final class OnboardingBatch {
         return pending[index]["title"] as? String ?? ""
     }
 
-    func update(_ event: OnboardingEvent) {
+    func update(_ event: OnboardingEvent, at now: Date = Date()) {
+        if event.index != self.event.index || event.stage != self.event.stage {
+            stageStarted = now
+        }
+        lastUpdate = now
         self.event = event
+    }
+
+    // Workspaces differ greatly in size. Estimate only the current measured step.
+    func estimatedStageSeconds(at now: Date) -> Int? {
+        guard let done = event.done, let total = event.total, done >= 3, done < total else { return nil }
+        let elapsed = lastUpdate.timeIntervalSince(stageStarted)
+        guard elapsed >= 2, now.timeIntervalSince(lastUpdate) < 5 else { return nil }
+        let remaining = elapsed * Double(total - done) / Double(done)
+        return Int(ceil(remaining / 5)) * 5
     }
 
     func beginRetry() {
         failures = []
         started = Date()
+        stageStarted = started
+        lastUpdate = started
         event = OnboardingEvent(index: 0, completed: 0, stage: .create)
     }
 

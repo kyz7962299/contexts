@@ -33,7 +33,7 @@ class OnboardingProgressTests(unittest.TestCase):
         def fail_seventh(home, scope, item, extracted):
             if Path(item["path"]) == self.root / "Sample 7/notes.md":
                 self.assertFalse(store.load_state(home)["onboarding_completed"])
-                self.assertEqual(events[-1], {"index": 6, "stage": "index", "completed": 6})
+                self.assertEqual(events[-1], {"index": 6, "stage": "index", "completed": 6, "done": 1, "total": 1})
                 raise sqlite3.OperationalError("test failure")
             index(home, scope, item, extracted)
 
@@ -41,14 +41,19 @@ class OnboardingProgressTests(unittest.TestCase):
             result = store.complete_onboarding(self.home, {"workspaces": self.entries}, progress=events.append)
         self.assertEqual(len(result["created_tasks"]), 8)
         self.assertEqual(result["failures"], [{"index": 6, "stage": "index", "error": "OperationalError"}])
-        self.assertEqual([e["stage"] for e in events if e["index"] == 6], ["create", "sessions", "scan", "index"])
+        self.assertEqual([e["stage"] for e in events if e["index"] == 6 and "done" not in e],
+                         ["create", "sessions", "scan", "index"])
         self.assertEqual(events[-1]["completed"], 7)
         state = store.load_state(self.home)
         self.assertFalse(state["onboarding_completed"])
         interrupted = next(t for t in state["tasks"] if t["title"] == "Sample 7")
         self.assertFalse(store.search_contexts(self.home, "topic7"))
-        retry = store.complete_onboarding(self.home, {"workspaces": [self.entries[6]]})
+        retry_events = []
+        retry = store.complete_onboarding(self.home, {"workspaces": [self.entries[6]]}, progress=retry_events.append)
         self.assertEqual(retry["failures"], [])
+        # Prior session and document are refreshed once each, even when the document is rediscovered.
+        self.assertEqual([(e["done"], e["total"]) for e in retry_events if e["stage"] == "index" and "done" in e],
+                         [(0, 2), (1, 2), (2, 2)])
         self.assertEqual(retry["created_tasks"][0]["id"], interrupted["id"])
         self.assertEqual(len(retry["created_tasks"][0]["items"]), 2)
         self.assertTrue(store.search_contexts(self.home, "topic7"))
@@ -71,12 +76,44 @@ class OnboardingProgressTests(unittest.TestCase):
         self.assertEqual(result["warnings"], [{"index": 6, "stage": "sessions", "error": "FileNotFoundError", "count": 1}])
         events = [json.loads(line) for line in run.stderr.splitlines()]
         self.assertIn({"index": 6, "stage": "sessions", "completed": 6}, events)
+        self.assertEqual([e for e in events if e["index"] == 6 and "done" in e], [
+            {"index": 6, "stage": "sessions", "completed": 6, "done": 0, "total": 2},
+            {"index": 6, "stage": "sessions", "completed": 6, "done": 1, "total": 2},
+            {"index": 6, "stage": "sessions", "completed": 6, "done": 2, "total": 2},
+            {"index": 6, "stage": "scan", "completed": 6, "done": 1},
+            {"index": 6, "stage": "index", "completed": 6, "done": 0, "total": 1},
+            {"index": 6, "stage": "index", "completed": 6, "done": 1, "total": 1},
+        ])
         self.assertEqual(events[-1], {"index": -1, "stage": "snapshot", "completed": 9})
         report = (self.home / "onboarding-timings.json").read_text()
         self.assertEqual(json.loads(report)["warnings"], result["warnings"])
         stages = json.loads(report)["stages"]
-        self.assertEqual(len(stages), len(events))
         self.assertTrue(all(stage.pop("duration_ms") >= 0 for stage in stages))
-        self.assertEqual(stages, events)
+        self.assertEqual(stages, [e for e in events if "done" not in e])
         for text in ("Sample", "confidential", "private words", str(self.root)):
             self.assertNotIn(text, report + run.stderr)
+
+    def test_progress_uses_original_scan_and_counts_skipped_entries(self):
+        ws = Path(self.entries[0]["workspace_path"])
+        (ws / "subdir").mkdir()
+        (ws / "subdir/note.md").write_text("second")
+        (ws / "node_modules").mkdir()
+        (ws / "node_modules/ignored.md").write_text("ignored")
+        (ws / ".hidden").touch()
+        for n in range(60):
+            (ws / f"note{n}.md").write_text("more")
+        events = []
+        discover = store.workspace_index.discover_workspace_documents
+        with patch.object(store.workspace_index, "discover_workspace_documents", wraps=discover) as scan:
+            result = store.complete_onboarding(self.home, {"workspaces": [self.entries[0]]}, progress=events.append)
+        scan.assert_called_once()
+        self.assertEqual(result["failures"], [])
+        scanned = [e for e in events if e["stage"] == "scan" and "done" in e]
+        self.assertEqual(scanned[-1]["done"], 65)
+        self.assertTrue(all("total" not in e for e in scanned))
+        indexed = [e for e in events if e["stage"] == "index" and "done" in e]
+        self.assertTrue(all(e["total"] == 62 for e in indexed))
+        counts = [e["done"] for e in indexed]
+        self.assertEqual((counts[0], counts[-1]), (0, 62))
+        self.assertEqual(counts, sorted(set(counts)))
+        self.assertLess(len(counts), 62)

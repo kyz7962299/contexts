@@ -308,7 +308,6 @@ struct MenuBarPrimaryView: View {
     @State private var onboardingRecentExpanded = false
     @State private var onboardingLowerSlot: OnboardingLowerSlotPhase = .folderCard
     @State private var onboardingTransitionTask: Task<Void, Never>? = nil
-    @State private var onboardingBusyId: String? = nil
     @State private var openUnlinkedSwipeKey: String? = nil
     @State private var copiedGuidePrompt = false
     @State private var guideBrandIconOrigin = CGPoint(x: 0.5, y: 0.22)
@@ -781,7 +780,7 @@ struct MenuBarPrimaryView: View {
                 if isOnboarding {
                     if onboardingMultiSelect && !selectedOnboardingPaths.isEmpty {
                         Button {
-                            commitOnboardingBatchImport()
+                            startOnboarding(visibleOnboardingWorkspaces.filter { selectedOnboardingPaths.contains($0.workspacePath) })
                         } label: {
                             Text(locale.text("新接入"))
                                 .font(.callout.weight(.semibold))
@@ -791,7 +790,7 @@ struct MenuBarPrimaryView: View {
                                 .menuBarProminentGlassCapsule(tint: .contextsActionBlue)
                         }
                         .buttonStyle(NoFlashButtonStyle())
-                    } else if store.snapshot != nil, state.activePopover == nil, onboardingBusyId == nil,
+                    } else if store.snapshot != nil, state.activePopover == nil,
                               localSessionScanAuthorized && (store.isDiscoveringWorkspaces || !store.hasLoadedDiscoveredWorkspaces) {
                         SparkleLoadingView(size: 15)
                             .frame(width: 32, height: 32, alignment: .center)
@@ -893,11 +892,11 @@ struct MenuBarPrimaryView: View {
         .padding(.bottom, 6)
     }
 
-    private func commitOnboardingBatchImport() {
-        let chosen = visibleOnboardingWorkspaces.filter { selectedOnboardingPaths.contains($0.workspacePath) }
-        guard !chosen.isEmpty, !store.isBusy else { return }
+    private func startOnboarding(_ workspaces: [DiscoveredWorkspace], folder: String? = nil) {
+        guard !store.isBusy, store.onboardingBatch == nil, !workspaces.isEmpty || folder != nil else { return }
+        if state.activePopover != nil { state.presentPopover(nil) }
         Task {
-            await store.startOnboardingBatch(chosen)
+            await store.startOnboardingBatch(workspaces, folder: folder)
             if store.onboardingBatch?.pending.isEmpty == true { finishOnboardingBatch() }
         }
     }
@@ -916,7 +915,7 @@ struct MenuBarPrimaryView: View {
             store.dismissOnboardingBatch()
             if let first = batch.successes.first {
                 state.selectedTaskId = first.id
-                state.postOnboardingGuide = PostOnboardingGuideContext(tasks: batch.successes, isTakeover: true)
+                state.postOnboardingGuide = PostOnboardingGuideContext(tasks: batch.successes, isTakeover: batch.isTakeover)
             }
         }
     }
@@ -1424,25 +1423,8 @@ struct MenuBarPrimaryView: View {
                                 state: state,
                                 panelWidth: pageWidth,
                                 showRecentWorkspaces: false,
-                                suppressDefaultShockwave: true,
                                 onIdealHeightChange: onIdealHeightChange,
-                                onCreated: { created in
-                                    MenuBarState.resignTextFocus()
-                                    state.presentPopover(nil)
-                                    withAnimation(.spring(duration: 0.56, bounce: 0.16)) {
-                                        state.selectedTaskId = created.id
-                                        state.postOnboardingGuide = PostOnboardingGuideContext(
-                                            tasks: [
-                                                PostOnboardingTaskSummary(
-                                                    id: created.id,
-                                                    title: created.title,
-                                                    workspacePath: created.workspacePath
-                                                )
-                                            ],
-                                            isTakeover: false
-                                        )
-                                    }
-                                }
+                                onStartFolder: { startOnboarding([], folder: $0) }
                             )
                             .applyAppLocale()
                         }
@@ -1854,12 +1836,11 @@ struct MenuBarPrimaryView: View {
 
                 LazyVStack(spacing: 6) {
                     ForEach(visible.prefix(24)) { ws in
-                        let isBusy = onboardingBusyId == ws.id
                         SwipeableUnlinkedWorkspaceRow(
                             workspace: ws,
                             isHovered: false,
-                            isBusy: isBusy,
-                            isDisabled: onboardingBusyId != nil || store.isBusy,
+                            isBusy: false,
+                            isDisabled: store.isBusy,
                             isMultiSelect: onboardingMultiSelect,
                             isChecked: selectedOnboardingPaths.contains(ws.workspacePath),
                             openSwipeRowId: $openUnlinkedSwipeKey,
@@ -1873,32 +1854,7 @@ struct MenuBarPrimaryView: View {
                                     }
                                     return
                                 }
-                                guard onboardingBusyId == nil else { return }
-                                onboardingBusyId = ws.id
-                                Task {
-                                    defer { onboardingBusyId = nil }
-                                    if let created = await store.importDiscoveredWorkspace(
-                                        ws,
-                                        sessions: store.discoveredSessions,
-                                        shockwaveOrigin: nil
-                                    ) {
-                                        withAnimation(.spring(duration: 0.56, bounce: 0.16)) {
-                                            state.selectedTaskId = created.id
-                                            state.postOnboardingGuide = PostOnboardingGuideContext(
-                                                tasks: [
-                                                    PostOnboardingTaskSummary(
-                                                        id: created.id,
-                                                        title: created.title,
-                                                        workspacePath: created.workspacePath
-                                                    )
-                                                ],
-                                                isTakeover: true
-                                            )
-                                        }
-                                    } else {
-                                        state.showToast(locale.text("连接项目失败，请重试"), isError: true)
-                                    }
-                                }
+                                startOnboarding([ws])
                             },
                             onIgnore: {
                                 selectedOnboardingPaths.remove(ws.workspacePath)

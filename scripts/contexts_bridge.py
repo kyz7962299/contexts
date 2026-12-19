@@ -463,15 +463,17 @@ def _complete_onboarding(home: Path, payload: dict, stream: bool) -> dict:
 
     def advance(event: dict) -> None:
         nonlocal started
-        now = time.monotonic()
-        if timings:
-            timings[-1]["duration_ms"] = round((now - started) * 1000)
-        started = now
-        timings.append(event.copy())
+        # In-stage counts must not split the diagnostic timer for that stage.
+        if "done" not in event:
+            now = time.monotonic()
+            if timings:
+                timings[-1]["duration_ms"] = round((now - started) * 1000)
+            started = now
+            timings.append(event.copy())
         if stream:
             print(json.dumps(event), file=sys.stderr, flush=True)
 
-    res = store.complete_onboarding(home, payload, progress=advance)
+    res = store.complete_onboarding(home, payload, progress=advance if stream else None)
     created_ids = [t["id"] for t in res["created_tasks"]]
     advance({"index": -1, "stage": "snapshot", "completed": len(created_ids)})
     try:

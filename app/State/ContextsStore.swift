@@ -829,11 +829,11 @@ final class ContextsStore {
         return entries
     }
 
-    func startOnboardingBatch(_ workspaces: [DiscoveredWorkspace]) async {
+    func startOnboardingBatch(_ workspaces: [DiscoveredWorkspace], folder: String? = nil) async {
         guard onboardingBatch == nil, !isBusy else { return }
-        let entries = workspaceEntries(workspaces, sessions: discoveredSessions)
+        let entries = workspaceEntries(workspaces, extraFolderPath: folder, sessions: discoveredSessions)
         guard !entries.isEmpty else { return }
-        onboardingBatch = OnboardingBatch(entries: entries)
+        onboardingBatch = OnboardingBatch(entries: entries, isTakeover: folder == nil)
         await runOnboardingBatch()
     }
 

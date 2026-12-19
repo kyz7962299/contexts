@@ -787,6 +787,12 @@
 "已完成 %lld/%lld" = "Completed %lld/%lld";
 "稍后处理" = "Later";
 "重试未完成项目" = "Retry incomplete projects";
+"正在接入项目" = "Importing projects";
+"已接入 %lld/%lld" = "Imported %lld/%lld";
+"已检查 %lld 项" = "Checked %lld items";
+"已用 %@" = "Elapsed %@";
+"这一步约剩 %@" = "About %@ left in this step";
+"可以收起面板，接入会在后台继续。" = "You can close this panel. Importing will continue in the background.";
 "接入进度" = "Import progress";
 "已用时间" = "Elapsed time";
 "%@失败，请检查访问权限" = "%@ failed. Check access permissions.";

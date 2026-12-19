@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import time
 import uuid
 
 from contexts_core import asr_engine
@@ -689,9 +690,29 @@ def _scanned_bundle_items(task: dict, root: Path) -> set[str]:
     return removed
 
 
+def _path_progress(total: int, report: Callable[[int, int], None] | None) -> Callable[[int], None] | None:
+    """Count paths examined, including skips. Saving and indexing may still fail."""
+    if not total or not report:
+        return None
+    report(0, total)
+    stride = (total + 19) // 20
+    last = time.monotonic()
+
+    def processed(done: int) -> None:
+        nonlocal last
+        now = time.monotonic()
+        if done == total or done % stride == 0 or now - last >= 0.25:
+            report(done, total)
+            last = now
+
+    return processed
+
+
 def sync_workspace_index(
     home: Path, task_id: str, *, refresh_existing: bool = False,
     on_index: Callable[[], None] | None = None, report_errors: bool = False,
+    on_scan: Callable[[int], None] | None = None,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict:
     """Scan a project workspace for readable context docs and rebuild `<ws>/.contexts/`."""
     state = load_state(home)
@@ -705,25 +726,32 @@ def sync_workspace_index(
     if not workspace_index.is_safe_project_workspace(ws_path, demo_root=demo_root):
         return empty
 
-    docs = workspace_index.discover_workspace_documents(ws_path, max_depth=4, limit=80, demo_root=demo_root)
+    docs = workspace_index.discover_workspace_documents(ws_path, max_depth=4, limit=80, demo_root=demo_root,
+                                                        on_scan=on_scan)
     if on_index:
         on_index()
-    added = add_path_items(home, task_id, [str(p) for p in docs], added_via="workspace_scan",
-                           report_errors=report_errors)
-
-    updated_previews: dict[str, dict] = {}
     root = ws_path.resolve()
     stale = _scanned_bundle_items(task, root)
+    refresh = []
     if refresh_existing:
-        for item in task.get("items", []):
-            if item.get("kind") == "paste" or item["id"] in stale:
-                continue
-            info = denoiser.extract_for_index_and_collect(item)
-            _update_index_labels(item, info)
-            index_item_text(home, task_id, item, info)
-            updated_previews[item["id"]] = {
-                "preview": info.get("preview", ""), "session_title": info.get("session_title"),
-            }
+        refresh = [it for it in task.get("items", []) if it.get("kind") != "paste" and it["id"] not in stale]
+    # A retry can find the same document in both the scan and the existing index.
+    existing = {it.get("path") for it in refresh}
+    paths = [str(p) for p in docs if str(p) not in existing]
+    processed = _path_progress(len(paths) + len(refresh), on_progress)
+    added = add_path_items(home, task_id, paths, added_via="workspace_scan",
+                           report_errors=report_errors, on_processed=processed)
+
+    updated_previews: dict[str, dict] = {}
+    for done, item in enumerate(refresh, start=len(paths) + 1):
+        info = denoiser.extract_for_index_and_collect(item)
+        _update_index_labels(item, info)
+        index_item_text(home, task_id, item, info)
+        updated_previews[item["id"]] = {
+            "preview": info.get("preview", ""), "session_title": info.get("session_title"),
+        }
+        if processed:
+            processed(done)
 
     with state_lock(home):
         latest = load_state(home)
@@ -856,6 +884,7 @@ def add_path_items(
     respect_erased_blocklist: bool = True,
     added_via: str = "",
     report_errors: bool = False,
+    on_processed: Callable[[int], None] | None = None,
 ) -> list[dict]:
     first_error = None
     added: list[dict] = []
@@ -869,10 +898,10 @@ def add_path_items(
         erased_hashes = set(state.get("erased_path_hashes") or [])
         state_touched = False
 
-        for raw in paths:
-            if not raw or not str(raw).strip():
-                continue
+        for done, raw in enumerate(paths, start=1):
             try:
+                if not raw or not str(raw).strip():
+                    continue
                 p = Path(raw).expanduser().resolve()
                 if not p.exists():
                     continue
@@ -924,6 +953,9 @@ def add_path_items(
             except Exception as exc:
                 first_error = first_error or exc
                 continue
+            finally:
+                if on_processed:
+                    on_processed(done)
 
         if added:
             _mark_dirty(state, scope)
@@ -1710,11 +1742,14 @@ def complete_onboarding(
     for index, ws in enumerate(workspaces):
         stage = "create"
 
-        def advance(next_stage: str) -> None:
+        def advance(next_stage: str, **counts: int) -> None:
             nonlocal stage
             stage = next_stage
             if progress:
-                progress({"index": index, "completed": len(completed), "stage": stage})
+                progress({"index": index, "completed": len(completed), "stage": stage, **counts})
+
+        def report_paths(done: int, total: int) -> None:
+            advance(stage, done=done, total=total)
 
         try:
             advance("create")
@@ -1739,15 +1774,20 @@ def complete_onboarding(
                 task = existing
             if sessions:
                 advance("sessions")
+                processed = _path_progress(len(sessions), report_paths if progress else None)
                 # Session discovery may predate a log rotation. Keep the rest of the project usable.
                 missing = sum(not Path(p).expanduser().exists() for p in sessions)
                 if missing:
                     warnings.append({"index": index, "stage": stage, "error": "FileNotFoundError", "count": missing})
-                add_path_items(home, task["id"], sessions, report_errors=True)
+                add_path_items(home, task["id"], sessions, report_errors=True, on_processed=processed)
             if path:
                 advance("scan")
-                sync = sync_workspace_index(home, task["id"], refresh_existing=existing is not None,
-                                            on_index=lambda: advance("index"), report_errors=True)
+                sync = sync_workspace_index(
+                    home, task["id"], refresh_existing=existing is not None, report_errors=True,
+                    on_index=lambda: advance("index"),
+                    on_scan=(lambda done: advance("scan", done=done)) if progress else None,
+                    on_progress=report_paths if progress else None,
+                )
                 if not sync["vault"]["vault_ready"]:
                     raise OSError("Workspace index unavailable")
             _, latest = find_scope(load_state(home), task["id"])

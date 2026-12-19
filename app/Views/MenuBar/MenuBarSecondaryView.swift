@@ -2731,9 +2731,9 @@ struct NewProjectPopoverView: View {
     @Bindable var state: MenuBarState
     var panelWidth: CGFloat = 320
     var showRecentWorkspaces: Bool = true
-    var suppressDefaultShockwave: Bool = false
     var onBack: (() -> Void)? = nil
     var onIdealHeightChange: ((CGFloat) -> Void)? = nil
+    var onStartFolder: ((String) -> Void)? = nil
     var onCreated: ((ContextTask) -> Void)? = nil
 
     @AppStorage(MenuBarState.localSessionScanAuthorizedKey) private var localSessionScanAuthorized = false
@@ -3097,8 +3097,7 @@ struct NewProjectPopoverView: View {
                     defer { importingWorkspaceId = nil }
                     if let created = await store.importDiscoveredWorkspace(
                         ws,
-                        sessions: store.discoveredSessions,
-                        shockwaveOrigin: suppressDefaultShockwave ? nil : CGPoint(x: 0.24, y: 0.08)
+                        sessions: store.discoveredSessions
                     ) {
                         state.selectedTaskId = created.id
                         if let onCreated {
@@ -3204,8 +3203,7 @@ struct NewProjectPopoverView: View {
                 let created = await store.importDiscoveredWorkspaces(
                     chosen,
                     extraFolderPath: extra,
-                    sessions: store.discoveredSessions,
-                    shockwaveOrigin: suppressDefaultShockwave ? nil : CGPoint(x: 0.24, y: 0.08)
+                    sessions: store.discoveredSessions
                 )
                 submitting = false
                 let failed = store.failedImportPaths
@@ -3242,6 +3240,10 @@ struct NewProjectPopoverView: View {
         MenuBarState.resignTextFocus()
         let cleanPath = workspacePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !submitting, !committed, !cleanPath.isEmpty else { return }
+        if let onStartFolder {
+            onStartFolder(cleanPath)
+            return
+        }
         let derivedTitle = URL(filePath: cleanPath).lastPathComponent
         let title = derivedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanPath : derivedTitle
         submitting = true
@@ -3249,8 +3251,7 @@ struct NewProjectPopoverView: View {
         Task {
             if let created = await store.createTask(
                 title: title,
-                workspacePath: cleanPath,
-                shockwaveOrigin: suppressDefaultShockwave ? nil : CGPoint(x: 0.24, y: 0.08)
+                workspacePath: cleanPath
             ) {
                 submitting = false
                 withAnimation(.spring(duration: 0.20, bounce: 0.15)) {

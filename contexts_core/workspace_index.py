@@ -1,12 +1,14 @@
 """Workspace document discovery, non-destructive `.contexts/` agent vault, and health scoring."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import time
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -126,6 +128,7 @@ def discover_workspace_documents(
     max_depth: int = 4,
     limit: int = 80,
     demo_root: Path | None = None,
+    on_scan: Callable[[int], None] | None = None,
 ) -> list[Path]:
     """Read-only scan for context-bearing documents and media in a project workspace."""
     if not is_safe_project_workspace(ws_path, demo_root=demo_root):
@@ -148,12 +151,20 @@ def discover_workspace_documents(
             continue
 
     dated_candidates: list[tuple[float, Path]] = []
+    checked = 0
+    next_report = time.monotonic() + 0.25 if on_scan else 0
     stack: list[tuple[Path, int]] = [(root, 0)]
     while stack:
         current, depth = stack.pop()
         try:
             with os.scandir(current) as entries:
                 for entry in entries:
+                    if on_scan:
+                        # Report only entries already examined, including skipped names and directories.
+                        if checked and time.monotonic() >= next_report:
+                            on_scan(checked)
+                            next_report = time.monotonic() + 0.25
+                        checked += 1
                     name = entry.name
                     if not name or name.startswith(".") or name.startswith("~$") or name.startswith("._"):
                         continue
@@ -178,6 +189,8 @@ def discover_workspace_documents(
         except (PermissionError, OSError):
             continue
 
+    if on_scan and checked:
+        on_scan(checked)
     dated_candidates.sort(key=lambda pair: pair[0], reverse=True)
     combined = priority_files + [p for _, p in dated_candidates]
     return combined[: max(0, limit)]
