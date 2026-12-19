@@ -23,6 +23,8 @@
 - **原话依据与结论更替** — 每条关键判断都保留原文出处；旧方案会自然降级或标记覆盖，新对话直接承接最新口径。
 - **跨 Agent 通用共享** — 通过统一的 `ctxs` CLI 与轻量 Skill（`skills/contexts`），在 Codex、Claude Code、Antigravity、Gemini CLI、Grok Build、TRAE、OpenCode、Pi 等客户端间无缝接力。
 
+[查看实测报告](https://contexts.kylezontheair.com/benchmarks.html?lang=zh)，了解接入 9 个项目的时间和用量，以及从 Codex 换到 Gemini 时，有无交接记录对工具调用、耗时、token 用量和答题正确率的影响。
+
 ## 真机界面
 
 <table>

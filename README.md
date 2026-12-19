@@ -23,6 +23,8 @@
 - **Verbatim evidence and supersession** — Every recorded decision ties back to a verbatim source quote; superseded approaches stay archived instead of contradicting the active plan.
 - **Shared across every Agent** — One `ctxs` CLI and lightweight Agent skill (`skills/contexts`) works across Codex, Claude Code, Antigravity, Gemini CLI, Grok Build, TRAE, OpenCode, Pi, and compatible clients.
 
+[See the benchmarks](https://contexts.kylezontheair.com/benchmarks.html?lang=en) for a nine-project setup and a Codex-to-Gemini handoff. Compare tool calls, time, token counts and answer accuracy with and without a prepared project summary.
+
 ## In Practice
 
 <table>
