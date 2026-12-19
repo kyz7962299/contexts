@@ -92,20 +92,42 @@ private struct ImportStepBar: ProgressViewStyle {
                 .overlay(alignment: .leading) {
                     let width = geometry.size.width
                     if let fraction = configuration.fractionCompleted {
+                        let filled = width * fraction
                         Capsule()
                             .fill(.tint)
-                            .frame(width: width * fraction)
+                            .frame(width: filled)
+                            .overlay(alignment: .leading) {
+                                if !reduceMotion && fraction > 0 && fraction < 1 {
+                                    pulse(across: filled, color: .white.opacity(0.55))
+                                }
+                            }
+                            .clipShape(Capsule())
+                    } else if reduceMotion {
+                        Capsule().fill(.tint).frame(width: width / 4).offset(x: width * 0.375)
                     } else {
-                        // Scanning has no known total. A moving segment conveys activity only.
-                        Capsule()
-                            .fill(.tint)
-                            .frame(width: width / 4)
-                            .phaseAnimator(reduceMotion ? [0.5] : [0.0, 1.0]) { bar, phase in
-                                bar.offset(x: width * 0.75 * phase)
-                            } animation: { _ in .easeInOut(duration: 1.25) }
+                        // Without a total, show activity without a filled prefix.
+                        pulse(across: width, color: .accentColor)
+                            .frame(width: width, alignment: .leading)
+                            .clipShape(Capsule())
                     }
                 }
         }
         .frame(height: 6)
+    }
+
+    private func pulse(across width: CGFloat, color: Color) -> some View {
+        let span = min(152, max(36, width * 0.6))
+        return LinearGradient(
+            colors: [color.opacity(0), color.opacity(0.32), color, color.opacity(0.32), color.opacity(0)],
+            startPoint: .leading, endPoint: .trailing
+        )
+        .frame(width: span)
+        .keyframeAnimator(initialValue: CGFloat.zero, repeating: true) { light, phase in
+            light.offset(x: (width + span) * phase - span)
+        } keyframes: { _ in
+            MoveKeyframe(0)
+            LinearKeyframe(1, duration: 1.8, timingCurve: .easeInOut)
+        }
+        .accessibilityHidden(true)
     }
 }
