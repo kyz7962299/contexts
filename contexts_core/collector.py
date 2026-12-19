@@ -148,6 +148,32 @@ def _load_active_item_texts(
     return texts_by_id, titles_by_id
 
 
+def _check_new_sources(anchors, items, annotations):
+    """A correction cannot be grounded in evidence retired by this same write."""
+    by_id = {it["id"]: it for it in items}
+    for anchor in anchors:
+        if not anchor:
+            continue
+        iid = anchor["item_id"]
+        item = by_id.get(iid)
+        if not item or item.get("status") in ("incorrect", "superseded") or annotations.get(iid, {}).get("superseded") is True:
+            raise CollectValidationError(f"Source {iid} is missing, incorrect or superseded. Use current evidence.")
+
+
+def _recheck_quote(anchor: dict | None, texts: dict[str, str]) -> None:
+    # Reuse texts already extracted for collect. A match proves only that
+    # the excerpt exists, not that the agent interpreted it correctly.
+    if not anchor or not anchor.get("quote"):
+        return
+    text = texts.get(anchor.get("item_id", ""), "")
+    loc, quote = verify_quote_and_locator(anchor["quote"], anchor.get("locator", ""), text, strict=False)
+    if quote:
+        anchor.pop("quote_missing", None)
+        anchor["locator"] = loc
+    else:
+        anchor["quote_missing"] = True
+
+
 def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quotes: bool = True) -> dict:
     """Validate and persist an external Agent's Collect JSON payload."""
     if not isinstance(payload, dict):
@@ -245,6 +271,8 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
         target_memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
         target_items = latest["global_stream"] if l_kind == "global" else l_task["items"]
 
+        _check_new_sources(verified_anchors + [m["source_anchor"] for m in new_memories],
+                           target_items, annotations_by_id)
         eligible = {m["id"]: m for m in target_memories
                     if m.get("status", "active") == "active" and not m.get("pinned")}
         for mid in archive_ids:
@@ -261,6 +289,10 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
             eligible[mid]["status"] = "superseded"
             eligible[mid]["superseded_by_id"] = replacement
 
+        for memory in target_memories:
+            if memory.get("status", "active") == "active":
+                _recheck_quote(memory.get("source_anchor"), texts_by_id)
+
         for new_m in reversed(new_memories):
             target_memories.insert(0, new_m)
 
@@ -272,13 +304,16 @@ def apply_collect_payload(home: Path, scope: str, payload: dict, *, strict_quote
                     it["locator_tag"] = tag[:120]
                 if ann.get("superseded") is True:
                     it["status"] = "superseded"
-                elif ann.get("superseded") is False:
+                elif ann.get("superseded") is False and it.get("status") != "incorrect":
                     it["status"] = "active"
 
         existing_map = latest["global_map"] if l_kind == "global" else l_task["map"]
         summary_val = payload.get("map_summary")
         final_summary = str(summary_val).strip() if isinstance(summary_val, str) else str(existing_map.get("summary") or "")
         final_anchors = verified_anchors if "map_anchors" in payload else existing_map.get("anchors", [])
+        if "map_anchors" not in payload:
+            for existing in final_anchors:
+                _recheck_quote(existing, texts_by_id)
         updated_map = {
             "summary": final_summary,
             "updated_at": ts if isinstance(summary_val, str) else existing_map.get("updated_at", ""),
@@ -369,6 +404,7 @@ def add_memory_with_supersede(
         latest = store.load_state(home)
         l_kind, l_task = store.find_scope(latest, scope)
         memories = latest["global_memories"] if l_kind == "global" else l_task["memories"]
+        _check_new_sources([anchor], store._scope_items_list(latest, scope), {})
         replaced = [m for m in memories if m["id"] in sup_ids and m.get("status", "active") == "active" and not m.get("pinned")]
         store.check_memory_capacity(scope, memories, additions=1, removals=len(replaced))
         for m in replaced:

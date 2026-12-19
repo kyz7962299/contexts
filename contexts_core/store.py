@@ -17,6 +17,7 @@ import uuid
 from contexts_core import asr_engine
 from contexts_core import demo
 from contexts_core import denoiser
+from contexts_core import evidence
 from contexts_core import map_parser
 from contexts_core import session_analytics
 from contexts_core import workspace_index
@@ -573,6 +574,7 @@ def build_snapshot(home: Path, *, refresh_map_indexes: bool = False) -> dict:
         for it in items_out:
             it["author_origin"] = workspace_index.classify_material_origin(it, session_signals=sess_signals)
         t_copy["items"] = items_out
+        t_copy["memories"] = evidence.with_review_status(task.get("memories", []), items_out)
         t_copy["pinned"] = bool(t_copy.get("pinned", False))
         t_copy["collect_mode"], t_copy["effective_collect_mode"] = task_collect_modes(settings, task)
         t_copy["missing_count"] = sum(1 for it in items_out if not it.get("exists", True))
@@ -611,7 +613,7 @@ def build_snapshot(home: Path, *, refresh_map_indexes: bool = False) -> dict:
         "settings": settings,
         "asr_status": asr_engine.asr_status(settings),
         "global_map": state.get("global_map", {"summary": "", "updated_at": "", "anchors": []}),
-        "global_memories": state.get("global_memories", []),
+        "global_memories": evidence.with_review_status(state.get("global_memories", []), hydrated_global_stream),
         "global_stream": hydrated_global_stream,
         "global_missing_count": sum(1 for it in hydrated_global_stream if not it.get("exists", True)),
         "global_dirty_since_collect": bool(state.get("global_dirty_since_collect", False)),
@@ -1469,6 +1471,8 @@ def prune_missing_items(home: Path, scope: str) -> int:
             save_state(home, state)
     for rid in removed_ids:
         delete_indexed_item(home, scope, rid)
+    if removed_ids and scope != "global":
+        _refresh_existing_vaults(home, {scope})
     return len(removed_ids)
 
 
@@ -1598,6 +1602,8 @@ def update_memory(home: Path, scope: str, memory_id: str, payload: dict) -> dict
             if content != target["content"]:
                 target.pop("title", None)
                 target["content"] = content
+                if target.get("source_anchor"):
+                    target["edited_since_quote"] = True
         if isinstance(payload.get("title"), str):
             target.pop("title", None)
             target.update(memory_title_fields(payload["title"]))
@@ -1732,13 +1738,15 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
     hits: list[dict] = []
     q_cf = q.casefold()
 
-    def _check_memories(mem_scope: str, scope_title: str, memories: list[dict]) -> None:
+    def _check_memories(mem_scope: str, scope_title: str, memories: list[dict], items: list[dict]) -> None:
+        sources = {it["id"]: it for it in items}
         for m in memories:
             if q_cf in _memory_text(m).casefold():
                 hits.append({
                     "id": f"mem:{m['id']}",
                     "kind": "memory",
                     "status": m.get("status", "active"),
+                    "review_reason": evidence.review_reason(m, sources),
                     "scope_id": mem_scope,
                     "scope_title": scope_title,
                     "item_id": (m.get("source_anchor") or {}).get("item_id", ""),
@@ -1749,11 +1757,11 @@ def search_contexts(home: Path, query: str, scope: str = "") -> list[dict]:
                 })
 
     if not scope or scope == "global":
-        _check_memories("global", "Global Memory", state.get("global_memories", []))
+        _check_memories("global", "Global Memory", state.get("global_memories", []), state["global_stream"])
     for t in state.get("tasks", []):
         if scope and t["id"] != scope:
             continue
-        _check_memories(t["id"], t["title"], t.get("memories", []))
+        _check_memories(t["id"], t["title"], t.get("memories", []), t["items"])
 
     task_titles = {t["id"]: t["title"] for t in state.get("tasks", [])}
     task_titles["global"] = "Global Memory"
