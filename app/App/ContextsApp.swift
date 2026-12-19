@@ -19,13 +19,17 @@ final class ContextsAppDelegate: NSObject, NSApplicationDelegate {
         menuBarController = controller
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(220))
-            self?.menuBarController?.openPopover()
+            self?.menuBarController?.openInitialPopover()
         }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        menuBarController?.openPopover()
-        return true
+        menuBarController?.reopen()
+        return false
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        menuBarController?.makeContextMenu(forDock: true)
     }
 
     func openPrimaryPopover() {

@@ -218,7 +218,7 @@ info = {
     "CFBundleDevelopmentRegion": "zh-Hans",
     "CFBundleLocalizations": localizations,
     "LSMinimumSystemVersion": "26.0",
-    "LSUIElement": False,
+    "LSUIElement": True,
     "NSPrincipalClass": "NSApplication",
     "NSHighResolutionCapable": True,
     "ContextsGitHubRepo": github_repo,

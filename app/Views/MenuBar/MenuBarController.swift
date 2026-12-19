@@ -280,6 +280,13 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private let popover: NSPopover
     private var activityPopover: NSPopover?
     private var settingsWindow: NSWindow?
+    private let settingsNavigation = SettingsNavigation()
+    private lazy var dockAnchor = DockPopoverAnchor()
+    private var isDockPresentation = false
+    private var placement: AppIconPlacement?
+    private var hasPresentedInterface = false
+    private var closingPrimary = false
+    private var pendingReopen = false
     private let toastModel = UnifiedFloatingToastModel()
     private var toastPanel: NSPanel?
     private var primaryVisibility: NSKeyValueObservation?
@@ -329,9 +336,37 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             self?.state.showToast(msg)
         }
         configureStatusItem()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(refreshIconPlacement), name: UserDefaults.didChangeNotification,
+            object: UserDefaults.standard
+        )
+        applyIconPlacement()
         configurePopover()
         startStateSync()
         observeResignActive()
+    }
+
+    @objc private nonisolated func refreshIconPlacement() {
+        Task { @MainActor [weak self] in self?.applyIconPlacement() }
+    }
+
+    private func applyIconPlacement() {
+        let raw = UserDefaults.standard.string(forKey: AppIconPlacement.preferenceKey)
+        let next = raw.flatMap(AppIconPlacement.init(rawValue:)) ?? .menuBar
+        guard placement != next else { return }
+        placement = next
+        // Establish the new entry point before hiding the old one.
+        if next.showsMenuBarIcon { statusItem.isVisible = true }
+        let policy: NSApplication.ActivationPolicy = next.showsDockIcon ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            let restoreSettings = settingsWindow?.isKeyWindow == true
+            NSApp.setActivationPolicy(policy)
+            if restoreSettings {
+                NSApp.activate()
+                settingsWindow?.makeKeyAndOrderFront(nil)
+            }
+        }
+        statusItem.isVisible = next.showsMenuBarIcon || NSApp.activationPolicy() != .regular
     }
 
     private func configureStatusItem() {
@@ -515,18 +550,43 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         openPopover()
     }
 
-    func openPopover() {
+    func openInitialPopover() {
+        guard !hasPresentedInterface else { return }
+        openPopover()
+    }
+
+    func reopen() {
+        // A transient popover can already be invisible while AppKit still
+        // reports isShown. Wait for didClose before reusing its window.
+        if closingPrimary {
+            pendingReopen = true
+            return
+        }
+        openPopover(fromDock: placement?.showsDockIcon == true)
+    }
+
+    private func present(_ panel: NSPopover, fromDock: Bool) {
+        if fromDock || !statusItem.isVisible || statusItem.button?.window == nil {
+            isDockPresentation = true
+            dockAnchor.show(panel)
+        } else if let button = statusItem.button {
+            isDockPresentation = false
+            panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            button.highlight(true)
+        }
+    }
+
+    func openPopover(fromDock: Bool = false) {
+        hasPresentedInterface = true
         closeActivityPopoverIfShown()
-        guard let button = statusItem.button else { return }
         state.sync(with: store)
         popover.behavior = (state.hasActiveChildPopover || state.isPresentingModalPanel) ? .applicationDefined : .transient
 
         NSApp.activate()
         if !popover.isShown {
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            present(popover, fromDock: fromDock)
         }
         popover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
-        button.highlight(true)
 
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(45))
@@ -552,6 +612,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             popover.performClose(nil)
         }
 
+        let menu = makeContextMenu(forDock: false)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    }
+
+    func makeContextMenu(forDock: Bool) -> NSMenu {
         let loc = localeProvider()
         let menu = NSMenu()
         menu.appearance = NSApp.effectiveAppearance
@@ -561,7 +626,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         if (store.snapshot?.onboardingCompleted ?? false) && hasTasksOrActivities {
             let recentItem = NSMenuItem(
                 title: loc.text("最近协作动态…"),
-                action: #selector(handleMenuRecentActivity),
+                action: forDock ? #selector(handleDockRecentActivity) : #selector(handleMenuRecentActivity),
                 keyEquivalent: ""
             )
             recentItem.target = self
@@ -623,6 +688,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         settingsItem.target = self
         settingsItem.image = NSImage(systemSymbolName: AppSymbols.settings, accessibilityDescription: nil)
         menu.addItem(settingsItem)
+        if forDock { return menu } // The Dock supplies its own Quit item.
 
         menu.addItem(.separator())
 
@@ -634,7 +700,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
 
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+        return menu
+    }
+
+    @objc private func handleDockRecentActivity() {
+        openRecentActivityPopover(fromDock: true)
     }
 
     @objc private func handleMenuRecentActivity() {
@@ -682,25 +752,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     @objc private func handleMenuCheckForUpdates() {
-        if !popover.isShown {
-            openPopover()
-        }
-        let loc = localeProvider()
-        state.showToast(loc.text("正在检查更新…"), duration: 10)
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let result = await self.updateManager.checkForUpdates(userInitiated: true)
-            switch result {
-            case .available, .downloading, .readyToInstall:
-                self.state.clearToast()
-            case .upToDate:
-                self.state.showToast(loc.text("已是最新版本"), duration: 2.8)
-            case .failed(let message):
-                self.state.showToast(loc.text(message), duration: 3.6)
-            case .idle, .checking:
-                self.state.clearToast()
-            }
-        }
+        settingsNavigation.showSoftwareUpdate()
+        openSettings()
+        Task { await updateManager.checkForUpdates(userInitiated: true) }
     }
 
     @objc private func handleMenuOpenSettings() {
@@ -711,8 +765,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         NSApp.terminate(nil)
     }
 
-    private func openRecentActivityPopover() {
-        guard let button = statusItem.button else { return }
+    private func openRecentActivityPopover(fromDock: Bool = false) {
+        pendingReopen = false
+        hasPresentedInterface = true
+        if popover.isShown { popover.performClose(nil) }
         if activityPopover == nil {
             currentActivityHeight = RecentCollaborationPopoverView.initialHeight(for: store.recentActivities)
             let pop = NSPopover()
@@ -733,9 +789,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
         guard let activityPopover else { return }
         NSApp.activate()
-        activityPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        present(activityPopover, fromDock: fromDock)
         activityPopover.contentViewController?.view.window?.makeKeyAndOrderFront(nil)
-        button.highlight(true)
         Task { await store.refresh() }
     }
 
@@ -778,6 +833,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     func popoverWillClose(_ notification: Notification) {
         if notification.object as? NSPopover === popover {
+            closingPrimary = true
             primaryVisibility = nil
             endPrimaryToasts()
         }
@@ -785,13 +841,21 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         let closedPopover = notification.object as? NSPopover
-        statusItem.button?.highlight(false)
+        if !popover.isShown && activityPopover?.isShown != true {
+            statusItem.button?.highlight(false)
+            if isDockPresentation { dockAnchor.hide() }
+        }
         if closedPopover === popover {
+            closingPrimary = false
             primaryVisibility = nil
             endPrimaryToasts()
             lastPopoverCloseTime = ProcessInfo.processInfo.systemUptime
             state.activePopover = nil
             popover.behavior = .transient
+            if pendingReopen {
+                pendingReopen = false
+                reopen()
+            }
         }
     }
 
@@ -878,7 +942,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             var screenRect = popWin.convertToScreen(boundsInWindow)
             if let predictedHeight {
                 let delta = predictedHeight - screenRect.height
-                screenRect.origin.y -= delta
+                if !isDockPresentation { screenRect.origin.y -= delta }
                 screenRect.size.height = predictedHeight
             }
             return (screenRect, popWin)
@@ -960,7 +1024,11 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         let margin = FloatingGlassPanel.margin
         let pillHeight = panelSize.height - margin * 2
         let x = round(anchorRect.midX - panelSize.width * 0.5)
-        let y = round(anchorRect.minY - 8 - pillHeight - margin)
+        var y = round(anchorRect.minY - 8 - pillHeight - margin)
+        if isDockPresentation, let visible = anchorWindow?.screen?.visibleFrame,
+           anchorRect.maxY + 8 + pillHeight < visible.maxY {
+            y = round(anchorRect.maxY + 8 - margin)
+        }
         return clampedFrame(x: x, y: y, size: panelSize, relativeTo: anchorWindow)
     }
 
@@ -1152,6 +1220,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     func openSettings() {
+        pendingReopen = false
+        hasPresentedInterface = true
         closeActivityPopoverIfShown()
         hideFloatingPill(animated: false)
         MenuBarState.resignTextFocus()
@@ -1175,6 +1245,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 rootView: ContextsSettingsView(
                     store: store,
                     updateManager: updateManager,
+                    navigation: settingsNavigation,
                     onOpenPrimaryPopover: { [weak self] in
                         self?.openPopover()
                     }
@@ -1184,6 +1255,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate, NSWindowDelegate {
             settingsWindow = win
         }
         NSApp.activate()
+        if settingsWindow?.isMiniaturized == true { settingsWindow?.deminiaturize(nil) }
         settingsWindow?.title = localeProvider().text("Contexts 设置")
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
